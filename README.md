@@ -7,7 +7,7 @@
 1. 打开 **Dalamud 设置 → 实验性功能 → 自定义插件库**
 2. 添加以下地址：
    ```
-   https://gitee.com/HAAAAe1/MyPlugins/raw/main/pluginmaster.json
+   https://gitee.com/camerAAA/MyPlugins/raw/main/pluginmaster.json
    ```
 3. 点击页面顶部的 **保存**
 4. 打开 **Dalamud 插件管理器**，即可浏览/安装本仓库中的插件
