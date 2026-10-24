@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
@@ -18,6 +18,8 @@ public sealed class Ui
 
     /// <summary>浮动图标按下时的鼠标位置，用来区分「点一下」和「拖走」。</summary>
     private Vector2 floatPressPos;
+    private bool floatDragging;
+    private Vector2 floatDragOffset;
 
     private static readonly Vector2 FloatIconSize = new(52f, 40f);
 
@@ -124,9 +126,12 @@ public sealed class Ui
         ImGui.SetNextWindowSize(FloatIconSize, ImGuiCond.Always);
         ImGui.SetNextWindowBgAlpha(0f);
 
+        // NoMove：禁掉 ImGui 自带的整窗拖动（无标题栏时左键按住就能拖），
+        // 位置只由下面「右键按住」那段用 SetWindowPos 控制。
         const ImGuiWindowFlags flags =
             ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoScrollbar
             | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings
+            | ImGuiWindowFlags.NoMove
             | ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNavFocus
             | ImGuiWindowFlags.NoBringToFrontOnFocus;
 
@@ -162,6 +167,7 @@ public sealed class Ui
             {
                 draw.AddRect(p0, p1, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.55f)), 6f);
 
+                // 左键：点一下开关主窗口（按下到松开位移小于 4px 才算点击）
                 if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                     this.floatPressPos = ImGui.GetMousePos();
 
@@ -169,25 +175,36 @@ public sealed class Ui
                     && Vector2.Distance(this.floatPressPos, ImGui.GetMousePos()) < 4f)
                     this.open = !this.open;
 
+                // 右键：按住拖动换位置
                 if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
-                    this.collector.Start();
+                {
+                    this.floatDragging = true;
+                    this.floatDragOffset = ImGui.GetMousePos() - ImGui.GetWindowPos();
+                }
 
                 ImGui.SetTooltip(
                     (this.collector.Running ? $"SubFleet：{this.collector.Status}" : "SubFleet 潜水艇")
-                    + "\n左键：打开/收起窗口\n右键：收取当前角色\n按住拖动：换位置");
+                    + "\n左键：打开/收起窗口\n右键按住：拖动位置");
+            }
+
+            // 拖动中：跟着鼠标走；松手时存一次位置
+            if (this.floatDragging)
+            {
+                if (ImGui.IsMouseDown(ImGuiMouseButton.Right))
+                {
+                    ImGui.SetWindowPos(ImGui.GetMousePos() - this.floatDragOffset);
+                    this.config.FloatIconPos = ImGui.GetWindowPos();
+                }
+                else
+                {
+                    this.floatDragging = false;
+                    this.config.FloatIconPos = ImGui.GetWindowPos();
+                    this.save();
+                }
             }
         }
 
         ImGui.End();
-
-        // 拖到哪记到哪（松手时存一次，别每帧写配置）
-        var pos = ImGui.GetWindowPos();
-        if (Vector2.Distance(pos, this.config.FloatIconPos) > 0.5f)
-        {
-            this.config.FloatIconPos = pos;
-            if (ImGui.IsMouseReleased(ImGuiMouseButton.Left))
-                this.save();
-        }
     }
 
     private void DrawStatus()

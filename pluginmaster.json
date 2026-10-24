@@ -26,38 +26,8 @@
     "IsHide": false,
     "LastUpdate": 1792862921,
     "DownloadCount": 0,
-    "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/SubFleet-1.0.7.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/SubFleet-1.0.7.zip"
-  },
-  {
-    "Name": "SubOps",
-    "InternalName": "SubOps",
-    "AssemblyVersion": "0.5.8.0",
-    "Author": "HAAAAe1",
-    "Punchline": "部队工房潜水艇作业：一键收取、自动修理、重新委派",
-    "Description": "读取部队工房 4 艘潜水艇的返航时间与零件耐久，自动进屋、开航行管制面板、逐艘确认收取，出航前自动修理耐久为 0 的零件，最后按原航线再次委派。支持多角色轮换：从名册第一个角色开始逐个处理，收完自动切下一个。场景移动用瞬移（不需要 vnavmesh 寻路），切角色需要 Lifestream。",
-    "Changelog": "0.5.8：出发前必须先过维修检查。之前把「无法进行出港，需要修理配件」当成点出发后的报错，方向就错了——那句是详情页上的常驻提示，点出发根本不会触发它，所以插件一直以为出发成功。现在照 DailyRoutines 的顺序走：打开出航确认页 → 读当前这艘艇的 4 个零件 → 有 Condition 为 0 的全部下发 RepairSubmarinePart(1153) → 下一拍重新读 → 一个坏件都不剩才点「出发」。当前潜艇索引也照 DR 用静态地址读（特征码 48 8D 0D ?? ?? ?? ?? 80 A3），扫不到才退回菜单里的槽位。零件读不到、或者修了 30 秒还坏，直接跳过这艘，绝不盲点出发。/subops parts 会打印游戏内的当前潜艇索引。",
-    "ApplicableVersion": "any",
-    "LoadPriority": 0,
-    "Tags": [
-      "潜水艇",
-      "工房",
-      "部队",
-      "submarine",
-      "workshop",
-      "fc"
-    ],
-    "CategoryTags": [
-      "utility"
-    ],
-    "DalamudApiLevel": 15,
-    "AcceptsFeedback": true,
-    "IsHide": false,
-    "LastUpdate": 1792857556,
-    "DownloadCount": 0,
-    "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/SubOps-0.5.8.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/SubOps-0.5.8.zip"
+    "RepoUrl": "https://gitee.com/HAAAAe1/MyPlugins",
+    "DownloadLinkInstall": "https://gitee.com/HAAAAe1/MyPlugins/raw/main/dist/SubFleet-1.0.7.zip",
+    "DownloadLinkUpdate": "https://gitee.com/HAAAAe1/MyPlugins/raw/main/dist/SubFleet-1.0.7.zip"
   }
 ]

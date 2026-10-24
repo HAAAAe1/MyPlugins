@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -35,6 +35,18 @@ public enum RunOutcome
 /// </summary>
 public sealed unsafe class Collector
 {
+    /// <summary>
+    /// 点完「再次出发」后，等旅程详情（AirShipExplorationDetail）弹出来的上限（秒）。
+    /// 点 48 正常会立刻叠出详情页；超过这个时间还没出来就补点一次。
+    /// </summary>
+    private const float ReportCloseWaitSeconds = 4f;
+
+    /// <summary>
+    /// 远航报告打开后必须静置这么久才许点「再次出发」。
+    /// 报告窗口刚弹出时 AtkValues/节点还在填，立刻发回调会被游戏静默丢弃。
+    /// </summary>
+    private const float ReportSettleSeconds = 1f;
+
     public const uint HouseEntranceDataId = 2002737;
     private const uint RoomSelectEventId = 721074;
     private const uint PanelEventId = 3276843;
@@ -68,12 +80,21 @@ public sealed unsafe class Collector
     /// <summary>远航报告确认连续失败次数。</summary>
     private int resultFires;
 
-    /// <summary>远航报告点到第几步：0=还没点，1=已点「再次出发」，2=退回「确认完毕」。</summary>
-    private int resultTry;
-    private DateTime resultFireAt = DateTime.MinValue;
+    /// <summary>点下「再次出发」的时刻（MinValue = 还没点过）。只等出航确认页，不做别的事。</summary>
+    private DateTime resultFiredAt = DateTime.MinValue;
 
-    /// <summary>报告只收下、没能开出航页（那么出航要靠单艘艇菜单里的「出发」）。</summary>
-    private bool collectOnly;
+    /// <summary>在菜单里点「上次的远航报告」的时刻（2 秒静置从这里开始算）。</summary>
+    private DateTime reportOpenAt = DateTime.MinValue;
+
+    /// <summary>报告窗口第一次可见的时刻（万一不是我们点的报告，用它兜底计时）。</summary>
+    private DateTime resultShownAt = DateTime.MinValue;
+
+    /// <summary>
+    /// 「再次出发」点完、报告刚收起的时刻。
+    /// 报告收起后游戏会退回这艘艇的菜单，中间有一小段「什么窗口都没有」的空窗；
+    /// 这段时间内只许等，绝不许去重开面板。
+    /// </summary>
+    private DateTime reportClosedAt = DateTime.MinValue;
 
     /// <summary>单艘艇菜单（出发 / 上次的远航报告 / 更换配件 / 修理配件 / 退出）点了第几次。</summary>
     private int vesselMenuFires;
@@ -81,8 +102,8 @@ public sealed unsafe class Collector
     /// <summary>这一艘的「上次的远航报告」点过没有。</summary>
     private bool vesselReportTried;
 
-    /// <summary>「选择航海图」窗口退了几次。</summary>
-    private int chartTries;
+    /// <summary>这艘艇在菜单阶段已经查过零件并修过了（A 方案：先修 → 报告 → 再次出发）。</summary>
+    private bool menuRepaired;
 
     /// <summary>出航页「出发」点了第几次。</summary>
     private int detailFires;
@@ -161,12 +182,12 @@ public sealed unsafe class Collector
         this.roomFires = 0;
         this.roomFirstFireAt = DateTime.MinValue;
         this.resultFires = 0;
-        this.resultTry = 0;
-        this.resultFireAt = DateTime.MinValue;
-        this.collectOnly = false;
+        this.resultFiredAt = DateTime.MinValue;
+        this.reportOpenAt = DateTime.MinValue;
+        this.resultShownAt = DateTime.MinValue;
         this.vesselMenuFires = 0;
         this.vesselReportTried = false;
-        this.chartTries = 0;
+        this.menuRepaired = false;
         this.detailFires = 0;
         this.detailFiredAt = DateTime.MinValue;
         this.pendingDepartSlot = -1;
@@ -301,30 +322,36 @@ public sealed unsafe class Collector
     }
 
     /// <summary>
-    /// 远航报告：先点「再次出发」（callback 0）——它一次做完「收下奖励 + 开出航确认页」，
-    /// 接下来才能在确认页上修零件、点出发。
+    /// 远航报告：点「再次出发」= node48 = callback 1，然后照 DR 把报告窗口藏掉。
     ///
-    /// 为什么不是 callback 1：那个是右边的「确认完毕」，只收下奖励、**不会开确认页**。
-    /// 之前一直点 1，于是「收到报告」之后再也没人打开确认页，
-    /// 表现出来就是「收过了但从来不出航」，以及主菜单被当成收工后反复重开。
+    /// 这是本插件 1.0.0（提交 6add5be）的原样做法，也是 DailyRoutines 的做法
+    /// （dr_AutoSubmarineCollect.cs:372-383）：
+    ///     AirShipExplorationResult->Callback(1);
+    ///     AirShipExplorationResult->IsVisible = false;
     ///
-    /// 保险丝：如果这个客户端上 0 不是「再次出发」，1.5 秒后确认页还没出现，
-    /// 就退回 1 把奖励收下（不能白跑），并记下 collectOnly，稍后用单艘艇菜单里的「出发」补派。
+    /// 点 1 之后游戏自己叠出旅程详情(AirShipExplorationDetail)，下一拍交给 HandleDetail 点「出发」。
+    /// 没有静置、没有等报告收起、没有补点，也不重开面板。
     /// </summary>
     private bool HandleResult(DateTime now)
     {
         if (!Addons.Shown(Addons.Result))
         {
+            // 已经点过「再次出发」并把它藏了：记下时刻，给 StepCollect 几秒宽限等详情页
+            if (this.resultFiredAt != DateTime.MinValue && this.reportClosedAt == DateTime.MinValue)
+                this.reportClosedAt = now;
+
             this.resultFires = 0;
-            this.resultTry = 0;
+            this.resultFiredAt = DateTime.MinValue;
+            this.reportOpenAt = DateTime.MinValue;
+            this.resultShownAt = DateTime.MinValue;
             return false;
         }
 
-        // 出航确认页已经开了：这里放手，交给 HandleDetail
+        // 出航确认页已经叠出来了：报告交给它，由 HandleDetail 点「出发」
         if (Addons.Shown(Addons.Detail))
             return false;
 
-        if ((now - this.resultAt).TotalMilliseconds < 350)
+        if ((now - this.resultAt).TotalMilliseconds < 300)
             return true;
 
         this.resultAt = now;
@@ -335,51 +362,14 @@ public sealed unsafe class Collector
             return true;
         }
 
-        if (this.resultTry == 0)
-        {
-            if (!Addons.Fire(Addons.Result, 0))
-            {
-                this.resultFires++;
-                this.log.Warning($"[SubFleet] 远航报告「再次出发」没发出去（第 {this.resultFires} 次），保持窗口等下一拍");
-                this.SetStatus("收取并再次出航…");
-                return true;
-            }
+        Addons.Fire(Addons.Result, 1);   // node48「再次出发」
+        Addons.Hide(Addons.Result);      // 照 DR：点完立刻藏起来
 
-            this.resultTry = 1;
-            this.resultFireAt = now;
-            this.Say("确认远航报告并再次出发");
-            this.SetStatus("收取并再次出航…");
-            return true;
-        }
-
-        // 已经点过「再次出发」：给出航页 1.5 秒，没出现就说明这个按钮不是它
-        if (this.resultTry == 1)
-        {
-            if ((now - this.resultFireAt).TotalSeconds < 1.5)
-                return true;
-
-            this.log.Warning("[SubFleet] 点了「再次出发」没开出出航确认页，改点「确认完毕」，稍后用菜单「出发」补派");
-            Addons.Fire(Addons.Result, 1);
-            this.resultTry = 2;
-            this.collectOnly = true;
-            this.resultFireAt = now;
-            this.pickFires = 0;
-            this.quietClicks = 0;
-            this.menuClickAt = DateTime.MinValue;
-            return true;
-        }
-
-        // 走了「确认完毕」这条路：等它关掉，再去菜单里点出发
-        if ((now - this.resultFireAt).TotalSeconds < 1.0)
-            return true;
-
-        Addons.Hide(Addons.Result);
-        this.resultTry = 0;
         this.resultFires = 0;
+        this.resultFiredAt = now;
         this.pickFires = 0;
-        this.quietClicks = 0;
-        this.menuClickAt = DateTime.MinValue;
-        this.stuckRecoveries = 0;
+        this.Say("确认远航报告并再次出发");
+        this.SetStatus("等出航确认页…");
         return true;
     }
 
@@ -711,11 +701,6 @@ public sealed unsafe class Collector
         if (!this.CheckDepart())
             return false;
 
-        // 「选择航海图」：这艘没有可复用的上次航线。按用户给的路径——
-        // 先退出去、回到这艘的菜单，再走「上次的远航报告 → 再次出发 → 出发」。
-        if (Addons.Shown(Addons.ChartSelect))
-            return this.HandleChartSelect();
-
         // 出航确认页
         if (Addons.Shown(Addons.Detail))
             return this.HandleDetail();
@@ -723,6 +708,20 @@ public sealed unsafe class Collector
         // 菜单
         if (Addons.Shown(Addons.SelectString))
             return this.HandleMenu();
+
+        // 刚点完「再次出发」、报告收起了，但这艘艇的菜单还没回来：
+        // 这里绝不能往下走——往下走就是「重开面板」，也就是「点完报告又把潜艇面板点出来」。
+        if (this.reportClosedAt != DateTime.MinValue)
+        {
+            if ((DateTime.UtcNow - this.reportClosedAt).TotalSeconds < 4.0)
+            {
+                this.SetStatus("等这艘艇的菜单回来（要点「出发」）…");
+                this.Wait(0.2);
+                return false;
+            }
+
+            this.reportClosedAt = DateTime.MinValue;
+        }
 
         // 什么都没开：还有待收的就重新开面板，没有就收工
         //
@@ -739,6 +738,9 @@ public sealed unsafe class Collector
             {
                 this.SetStatus("没有待收取的潜艇");
                 this.Say($"本轮处理 {this.handled.Count} 艘，再次出航 {this.departures} 艘");
+
+                // 收工前把列表关掉：不然列表还挂在屏幕上，切角色会被挡住。
+                this.CloseList();
                 return true;
             }
 
@@ -908,8 +910,11 @@ public sealed unsafe class Collector
             // 新的一艘：单艘艇菜单/报告/航海图的计数全部归零
             this.vesselMenuFires = 0;
             this.vesselReportTried = false;
-            this.chartTries = 0;
-            this.collectOnly = false;
+            this.menuRepaired = false;
+            this.reportOpenAt = DateTime.MinValue;
+            this.resultShownAt = DateTime.MinValue;
+            this.resultFiredAt = DateTime.MinValue;
+            this.reportClosedAt = DateTime.MinValue;
             this.SetStatus($"选择 {name}（第 {entry + 1} 项）");
             this.Say($"选择 {name}");
             this.Wait(1.6);
@@ -955,8 +960,13 @@ public sealed unsafe class Collector
            || Addons.FindEntry(entries, "远航报告", "航海报告", "Report") >= 0;
 
     /// <summary>
-    /// 单艘艇菜单：先「上次的远航报告」，再「出发」。顺序不能反——
-    /// 只有先把报告收掉，才算这一艘真的收完了（旧插件 SubOps 0.5.x 就是这么走的）。
+    /// 单艘艇菜单。A 方案的固定顺序，一步都不能换：
+    ///   ① 先查零件：AutoRepair 开着就读 4 个零件，耐久 0 的下发修理，修到没有坏件为止；
+    ///   ② 点「上次的远航报告」——没有航线也能出航的关键，报告里的「再次出发」会复用上次目的地；
+    ///   ③ 报告由 HandleResult 点 node48（callback 1）；
+    ///   ④ 详情页由 HandleDetail 点 node26（callback 0）并 Close。
+    /// 菜单里没有「上次的远航报告」= 这艘从没出过航、没有可复用目的地，跳过这艘。
+    /// 绝不去点菜单里的「出发」——那一步会弹选择航海图，本插件不处理那个窗口。
     /// </summary>
     private void HandleVesselMenu(IReadOnlyList<string> entries)
     {
@@ -964,7 +974,6 @@ public sealed unsafe class Collector
         this.expectList = false;
 
         var report = Addons.FindEntry(entries, "上次的远航报告", "远航报告", "航海报告", "Report");
-        var depart = Addons.FindEntry(entries, "出发", "出航", "Depart");
         var quit = Addons.FindEntry(entries, "退出", "返回", "取消", "Cancel", "Exit");
 
         // 菜单点太多次还没动静：退出这艘，别把整轮拖死
@@ -978,95 +987,85 @@ public sealed unsafe class Collector
             return;
         }
 
-        // ① 报告：每艘只主动点一次。有报告会弹远航报告窗口（交给 HandleResult），
-        //    没有报告菜单不会变，下一拍直接走 ②。
-        //    已经用「确认完毕」收下过的（collectOnly）就别再点了，直接出发。
-        if (report >= 0 && !this.vesselReportTried && !this.collectOnly)
+        // ① 先查/修零件（DR 的做法：读内存 + 下发 RepairSubmarinePart，不逛配件菜单）
+        if (this.config.AutoRepair && !this.menuRepaired)
         {
-            this.vesselReportTried = true;
+            var slot = this.ResolveIndex();
+            if (slot < 0)
+            {
+                if (quit >= 0)
+                    Addons.Fire(Addons.SelectString, quit);
+
+                this.MarkCurrentSkipped("读不到当前潜艇下标");
+                this.Wait(1.0);
+                return;
+            }
+
+            var state = this.EnsureRepaired(slot);
+            if (state == RepairState.Waiting)
+                return;                        // 还在读/还在修，下一拍接着来
+
+            if (state == RepairState.Skipped)
+            {
+                if (quit >= 0)
+                    Addons.Fire(Addons.SelectString, quit);
+
+                this.MarkCurrentSkipped("零件修不好或读不到耐久");
+                this.Wait(1.0);
+                return;
+            }
+
+            this.menuRepaired = true;
+        }
+
+        // ② 没有「上次的远航报告」：没有可复用目的地，跳过这艘
+        if (report < 0)
+        {
+            if (quit >= 0)
+                Addons.Fire(Addons.SelectString, quit);
+
+            this.MarkCurrentSkipped("菜单里没有「上次的远航报告」（没有可复用的航线）");
+            this.Wait(1.0);
+            return;
+        }
+
+        // ③ 点报告，每艘只点一次
+        if (!this.vesselReportTried)
+        {
             if (Addons.Fire(Addons.SelectString, report))
             {
+                this.vesselReportTried = true;
                 this.vesselMenuFires++;
+                this.reportOpenAt = DateTime.UtcNow;
+                this.resultShownAt = DateTime.MinValue;
+                this.resultFiredAt = DateTime.MinValue;
                 this.SetStatus("打开上次的远航报告…");
                 this.Say("打开上次的远航报告");
                 this.Wait(1.4);
                 return;
             }
 
-            this.vesselReportTried = false;
             this.SetStatus("潜艇菜单加载中…");
             this.Wait(0.3);
             return;
         }
 
-        // ② 出发：打开出航确认页，真正的「出发」在那边点
-        if (depart >= 0)
+        // ④ 点过报告但窗口一直没出来：等 3 秒，再不出来就跳过这艘
+        if (this.reportOpenAt != DateTime.MinValue
+            && (DateTime.UtcNow - this.reportOpenAt).TotalSeconds < 3.0)
         {
-            if (Addons.Fire(Addons.SelectString, depart))
-            {
-                this.vesselMenuFires++;
-                this.collectOnly = false;
-                this.detailFires = 0;
-                this.departSettleAt = DateTime.MinValue;
-                this.SetStatus("打开出航确认页…");
-                this.Wait(1.4);
-                return;
-            }
-
-            this.SetStatus("潜艇菜单加载中…");
-            this.Wait(0.3);
+            this.SetStatus("等远航报告…");
+            this.Wait(0.2);
             return;
         }
 
-        // ③ 既没有报告也没有出发：退出这艘
+        this.log.Warning("[SubFleet] 点了「上次的远航报告」但窗口没出来，跳过这艘");
         if (quit >= 0)
             Addons.Fire(Addons.SelectString, quit);
 
-        this.Wait(0.8);
+        this.MarkCurrentSkipped("点了「上次的远航报告」但报告没出来");
+        this.Wait(1.0);
     }
-
-    /// <summary>
-    /// 「选择航海图」（AirShipExploration）。
-    ///
-    /// 这艘艇没有可复用的上次航线，游戏要你重新选一张图。插件不去猜航线——
-    /// 选错一趟就是十几个小时的收成。做法是退出去，回到这艘艇的菜单，
-    /// 再按「上次的远航报告 → 再次出发 → 出发」重走一遍；
-    /// 连退 3 次都退不掉就把这艘标成跳过，绝不让整轮卡在这个窗口上。
-    /// </summary>
-    private bool HandleChartSelect()
-    {
-        this.idleTicks = 0;
-
-        if (this.chartTries >= 3)
-        {
-            this.log.Warning("[SubFleet] 「选择航海图」退不掉，直接关窗并跳过这艘");
-            Addons.Close(Addons.ChartSelect);
-            this.MarkCurrentSkipped("需要手动选航海图");
-            this.Wait(1.0);
-            return false;
-        }
-
-        this.chartTries++;
-
-        // 第一下点「取消 / 退出」（-1 是这类窗口的取消参数），没反应就直接关窗
-        var fired = Addons.Fire(Addons.ChartSelect, -1);
-        if (!fired || this.chartTries >= 2)
-        {
-            Addons.Close(Addons.ChartSelect);
-            this.log.Information("[SubFleet] 「选择航海图」→ 关窗，退回潜艇菜单重走报告/出发");
-        }
-        else
-        {
-            this.Say("「选择航海图」→ 取消，退回潜艇菜单");
-        }
-
-        // 退回菜单后要重新点一次「上次的远航报告」，否则会直接跳到出发
-        this.vesselReportTried = false;
-        this.vesselMenuFires = 0;
-        this.Wait(1.2);
-        return false;
-    }
-
     /// <summary>把当前这艘记成「跳过」，并在聊天框说明原因。</summary>
     private void MarkCurrentSkipped(string reason)
     {
@@ -1081,9 +1080,13 @@ public sealed unsafe class Collector
             this.log.Warning($"[SubFleet] {name}（槽位 {slot}）跳过：{reason}");
         }
 
-        this.chartTries = 0;
         this.vesselMenuFires = 0;
         this.vesselReportTried = false;
+        this.menuRepaired = false;
+        this.reportOpenAt = DateTime.MinValue;
+        this.resultShownAt = DateTime.MinValue;
+        this.resultFiredAt = DateTime.MinValue;
+        this.reportClosedAt = DateTime.MinValue;
         this.selectedIndex = -1;
         this.expectList = false;
     }
@@ -1220,69 +1223,34 @@ public sealed unsafe class Collector
             return false;
         }
 
-        // 出发：点一次，然后等窗口关。窗口没关就说明这一下没被接受，再点。
-        if (this.detailFires == 0)
+        // 出发：照 DR（也是本插件 1.0.0）——点 node26「出发」= callback 0，然后立刻 Close。
+        var (ceruleum, _) = Workshop.Materials();
+        if (ceruleum is > 0 and < 15)
         {
-            var (ceruleum, _) = Workshop.Materials();
-            if (ceruleum is > 0 and < 15)
-            {
-                this.Say($"桶装青磷水只有 {ceruleum} 个（一艇一趟要 15 个），这艘出不了港，跳过。");
-                Addons.Fire(Addons.Detail, -1);
-                Addons.Close(Addons.Detail);
-                this.handled.Add(index);
-                this.departSettleAt = DateTime.MinValue;
-                this.Wait(1.2);
-                return false;
-            }
-
-            if (!Addons.Fire(Addons.Detail, 0))
-            {
-                this.SetStatus("发送出发指令…");
-                this.Wait(0.2);
-                return false;
-            }
-
-            this.detailFires = 1;
-            this.detailFiredAt = DateTime.UtcNow;
-            this.pendingDepartSlot = index;
-            this.pendingDepartAt = DateTime.UtcNow;
-            this.SetStatus($"{this.SlotName(index)} 出发…");
-            this.Wait(0.4);
-            return false;
-        }
-
-        if (Addons.Shown(Addons.Detail))
-        {
-            if ((DateTime.UtcNow - this.detailFiredAt).TotalSeconds < 1.2)
-            {
-                this.Wait(0.2);
-                return false;
-            }
-
-            if (this.detailFires < 3)
-            {
-                this.detailFires++;
-                this.detailFiredAt = DateTime.UtcNow;
-                Addons.Fire(Addons.Detail, 0);
-                this.log.Warning($"[SubFleet] 出发点了 {this.detailFires - 1} 次窗口还没关，再点一次");
-                this.Wait(0.5);
-                return false;
-            }
-
-            this.log.Warning("[SubFleet] 出发 3 次都没被接受，关掉这艘");
-            this.Say($"{this.SlotName(index)} 出发没被游戏接受（青磷水不足或没有航线？），跳过。");
+            this.Say($"桶装青磷水只有 {ceruleum} 个（一艇一趟要 15 个），这艘出不了港，跳过。");
             Addons.Fire(Addons.Detail, -1);
             Addons.Close(Addons.Detail);
             this.handled.Add(index);
-            this.detailFires = 0;
-            this.pendingDepartSlot = -1;
             this.departSettleAt = DateTime.MinValue;
-            this.Wait(1.5);
+            this.Wait(1.2);
             return false;
         }
 
+        if (!Addons.Fire(Addons.Detail, 0))
+        {
+            this.SetStatus("发送出发指令…");
+            this.Wait(0.2);
+            return false;
+        }
+
+        Addons.Close(Addons.Detail);     // 照 DR：点完立刻关窗
         this.detailFires = 0;
-        this.Wait(0.4);
+        this.departSettleAt = DateTime.MinValue;
+        this.pendingDepartSlot = index;
+        this.pendingDepartAt = DateTime.UtcNow;
+        this.SetStatus($"{this.SlotName(index)} 出发…");
+        this.Say($"{this.SlotName(index)} 已收取并再次出航");
+        this.Wait(2.0);
         return false;
     }
 
@@ -1313,8 +1281,11 @@ public sealed unsafe class Collector
         // 这艘处理完了，把「这一艘」的菜单/报告状态清掉，下一艘从头走
         this.vesselMenuFires = 0;
         this.vesselReportTried = false;
-        this.chartTries = 0;
-        this.collectOnly = false;
+        this.menuRepaired = false;
+        this.reportOpenAt = DateTime.MinValue;
+        this.resultShownAt = DateTime.MinValue;
+        this.resultFiredAt = DateTime.MinValue;
+        this.reportClosedAt = DateTime.MinValue;
 
         if (!Workshop.TryRead(out var subs, out var diagnostic))
         {

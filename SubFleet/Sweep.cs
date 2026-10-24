@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Linq;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Plugin;
@@ -85,6 +85,9 @@ public sealed class Sweep
     }
 
     public SweepPhase Phase { get; private set; } = SweepPhase.Off;
+
+    /// <summary>切角色前关窗口的重试计数。</summary>
+    private int windowTries;
 
     public bool CanSwitch => this.changeCharacter is { HasFunction: true };
 
@@ -275,6 +278,54 @@ public sealed class Sweep
         this.save();
     }
 
+    /// <summary>
+    /// 关掉所有会挡住切角色的游戏窗口。返回 true 表示「这一拍还在关，下一拍再来」。
+    /// 列表框点「取消」；远航报告直接确认并隐藏；出航确认页直接 Close。
+    /// 连关 15 拍还关不掉就强制隐藏，宁可界面脏一点也不能卡住整个轮换。
+    /// </summary>
+    private bool CloseGameWindows()
+    {
+        var any = false;
+
+        if (Addons.Shown(Addons.Detail))
+        {
+            Addons.Close(Addons.Detail);
+            any = true;
+        }
+
+        if (Addons.Shown(Addons.Result))
+        {
+            Addons.Fire(Addons.Result, 1);
+            Addons.Hide(Addons.Result);
+            any = true;
+        }
+
+        if (Addons.Shown(Addons.SelectString))
+        {
+            if (!Addons.CancelMenu())
+                Addons.Close(Addons.SelectString);
+
+            any = true;
+        }
+
+        if (!any)
+        {
+            this.windowTries = 0;
+            return false;
+        }
+
+        this.windowTries++;
+        if (this.windowTries <= 15)
+            return true;
+
+        this.log.Warning("[SubFleet] 游戏窗口关不掉，强制隐藏后再切角色");
+        Addons.Hide(Addons.SelectString);
+        Addons.Hide(Addons.Result);
+        Addons.Close(Addons.Detail);
+        this.windowTries = 0;
+        return false;
+    }
+
     private void BeginSwitch(CharacterEntry target, DateTime now)
     {
         if (this.LifestreamBusy())
@@ -285,6 +336,15 @@ public sealed class Sweep
         }
 
         this.collector.Stop();
+
+        // 切角色前必须把游戏窗口关干净：列表框、远航报告、出航确认页还挂着的时候，
+        // Lifestream 的 ChangeCharacter 会切不动（表现就是「收完停在潜艇列表，人切不过去」）。
+        if (this.CloseGameWindows())
+        {
+            this.Phase = SweepPhase.Switching;
+            this.nextActionAt = now.AddSeconds(0.5);
+            return;
+        }
 
         try
         {
