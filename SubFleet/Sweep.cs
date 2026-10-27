@@ -31,6 +31,19 @@ public sealed class Sweep
     private const int SettleAfterSwitchSeconds = 8;
     private const int SettleAfterStationSeconds = 4;
 
+    /// <summary>
+    /// 连续这么多秒一个游戏窗口都没有，才算「关干净了」，才允许发 ChangeCharacter。
+    /// 面板菜单和潜艇列表共用同一个 SelectString 窗口，点「取消」关列表后游戏会在
+    /// 同一窗口里退回上一级菜单，中间有几帧两层都不存在——按单帧判断就会撞上这个空档。
+    /// </summary>
+    private const float WindowSettleSeconds = 2f;
+
+    /// <summary>发出 ChangeCharacter 后这么久还没有任何动静，就重发一次。</summary>
+    private const int RetrySwitchAfterSeconds = 10;
+
+    /// <summary>ChangeCharacter 最多发几次（含第一次）。</summary>
+    private const int MaxSwitchAttempts = 3;
+
     private readonly Config config;
     private readonly Roster roster;
     private readonly Collector collector;
@@ -89,6 +102,18 @@ public sealed class Sweep
     /// <summary>切角色前关窗口的重试计数。</summary>
     private int windowTries;
 
+    /// <summary>窗口从什么时候开始一直是空的（MinValue = 上一帧还有窗口）。</summary>
+    private DateTime cleanSince = DateTime.MinValue;
+
+    /// <summary>本次切换第一次发 ChangeCharacter 的时刻，用来算总超时。</summary>
+    private DateTime switchFirstAt = DateTime.MinValue;
+
+    /// <summary>本次切换发了几次 ChangeCharacter。</summary>
+    private int switchAttempts;
+
+    /// <summary>本次切换是否已经让 Collector.Stop 过（避免每 0.5 秒重复点「取消」）。</summary>
+    private bool stoppedForSwitch;
+
     public bool CanSwitch => this.changeCharacter is { HasFunction: true };
 
     public string Progress => this.config.Roster.Count == 0
@@ -125,6 +150,7 @@ public sealed class Sweep
         this.config.SweepCursor = 0;
         this.pendingKey = string.Empty;
         this.notifiedDone = false;
+        this.ResetSwitchState();
         this.doneCount = 0;
         this.nextActionAt = DateTime.UtcNow;
         this.settleUntil = DateTime.MinValue;
@@ -280,10 +306,43 @@ public sealed class Sweep
 
     /// <summary>
     /// 关掉所有会挡住切角色的游戏窗口。返回 true 表示「这一拍还在关，下一拍再来」。
+    ///
+    /// 这里必须要求「连续 WindowSettleSeconds 秒都没有任何窗口」才放行，不能按单帧判断：
+    /// 面板菜单和潜艇列表共用同一个 SelectString，点「取消」关掉列表后游戏会在同一窗口
+    /// 里退回上一级菜单，中间有短暂几帧两层都不存在。撞上那个空档发 ChangeCharacter，
+    /// Lifestream 会因为界面没关干净而内部任务超时（60 秒后 TaskTimeoutException），
+    /// 然后白等两分半。
+    /// </summary>
+    private bool CloseGameWindows()
+    {
+        if (this.CloseWindowsOnce())
+        {
+            this.cleanSince = DateTime.MinValue;
+            return true;
+        }
+
+        var now = DateTime.UtcNow;
+
+        // 第一次发现没窗口：先记时间，下一拍再确认，绝不立刻切
+        if (this.cleanSince == DateTime.MinValue)
+        {
+            this.cleanSince = now;
+            return true;
+        }
+
+        if ((now - this.cleanSince).TotalSeconds < WindowSettleSeconds)
+            return true;
+
+        this.cleanSince = DateTime.MinValue;
+        return false;
+    }
+
+    /// <summary>
+    /// 关一轮窗口，返回「这一轮有没有关到东西」。
     /// 列表框点「取消」；远航报告直接确认并隐藏；出航确认页直接 Close。
     /// 连关 15 拍还关不掉就强制隐藏，宁可界面脏一点也不能卡住整个轮换。
     /// </summary>
-    private bool CloseGameWindows()
+    private bool CloseWindowsOnce()
     {
         var any = false;
 
@@ -323,7 +382,7 @@ public sealed class Sweep
         Addons.Hide(Addons.Result);
         Addons.Close(Addons.Detail);
         this.windowTries = 0;
-        return false;
+        return true;
     }
 
     private void BeginSwitch(CharacterEntry target, DateTime now)
@@ -335,7 +394,12 @@ public sealed class Sweep
             return;
         }
 
-        this.collector.Stop();
+        // Stop 会顺手关列表，只做一次；关窗由下面每 0.5 秒一拍接管
+        if (!this.stoppedForSwitch)
+        {
+            this.stoppedForSwitch = true;
+            this.collector.Stop();
+        }
 
         // 切角色前必须把游戏窗口关干净：列表框、远航报告、出航确认页还挂着的时候，
         // Lifestream 的 ChangeCharacter 会切不动（表现就是「收完停在潜艇列表，人切不过去」）。
@@ -346,29 +410,62 @@ public sealed class Sweep
             return;
         }
 
+        this.SendChangeCharacter(target, now, first: true);
+    }
+
+    /// <summary>
+    /// 真正发 ChangeCharacter。first = false 是重发；重发失败不再给角色上冷却，交给总超时判。
+    /// </summary>
+    private bool SendChangeCharacter(CharacterEntry target, DateTime now, bool first)
+    {
         try
         {
-            // 返回值是 Lifestream 混淆过的错误码，不解析，只看「ContentId 有没有变过去」。
             var raw = this.changeCharacter!.InvokeFunc(target.Name, target.World);
-            this.log.Information($"[SubFleet] ChangeCharacter({target.Key}) → {raw}");
+            this.log.Information($"[SubFleet] ChangeCharacter({target.Key}) → {raw}（第 {this.switchAttempts + 1} 次）");
         }
         catch (Exception ex)
         {
             this.log.Warning(ex, "[SubFleet] 调用 Lifestream.ChangeCharacter 失败");
+
+            if (!first)
+                return false;
+
             target.CooldownUntil = CharacterEntry.ToUnix(now.AddMinutes(FailCooldownMinutes));
             this.chat.Print($"[SubFleet] 切换 {target.Key} 调用失败，跳过。");
             this.config.SweepCursor++;
+            this.pendingKey = string.Empty;
+            this.ResetSwitchState();
             this.nextActionAt = now.AddSeconds(5);
             this.save();
-            return;
+            return false;
         }
 
+        this.switchAttempts++;
         this.pendingKey = target.Key;
         this.pendingCid = target.ContentId;
         this.pendingSince = now;
+
+        if (this.switchFirstAt == DateTime.MinValue)
+            this.switchFirstAt = now;
+
         this.Phase = SweepPhase.Switching;
-        this.chat.Print($"[SubFleet] 切换到 {target.Key}…");
+        if (first)
+            this.chat.Print($"[SubFleet] 切换到 {target.Key}…");
+        else
+            this.chat.Print($"[SubFleet] 切角色没动静，第 {this.switchAttempts} 次重发…");
+
         this.nextActionAt = now.AddSeconds(20);
+        return true;
+    }
+
+    /// <summary>清掉一次切换用的所有计时与计数。</summary>
+    private void ResetSwitchState()
+    {
+        this.switchAttempts = 0;
+        this.switchFirstAt = DateTime.MinValue;
+        this.cleanSince = DateTime.MinValue;
+        this.windowTries = 0;
+        this.stoppedForSwitch = false;
     }
 
     private void VerifyPending(DateTime now)
@@ -379,17 +476,39 @@ public sealed class Sweep
         {
             this.chat.Print($"[SubFleet] 已到 {current.Key}，等加载完成");
             this.pendingKey = string.Empty;
+            this.ResetSwitchState();
             this.Phase = SweepPhase.Idle;
             this.settleUntil = now.AddSeconds(SettleAfterSwitchSeconds);
             this.nextActionAt = now.AddSeconds(SettleAfterSwitchSeconds);
             return;
         }
 
-        if ((now - this.pendingSince).TotalSeconds < SwitchTimeoutSeconds)
+        // 发出去没人接：既没进选人界面，Lifestream 也不忙（不忙说明它根本没在干活，
+        // 多半是收到指令时界面还开着，任务被吞了）。关一遍窗口，重发。
+        if (this.switchAttempts < MaxSwitchAttempts
+            && (now - this.pendingSince).TotalSeconds >= RetrySwitchAfterSeconds
+            && !this.LifestreamBusy())
+        {
+            var retryTarget = this.config.FindByName(this.pendingKey);
+            if (retryTarget != null)
+            {
+                this.log.Warning($"[SubFleet] 发了 {RetrySwitchAfterSeconds} 秒没动静，关窗后重发 ChangeCharacter");
+                this.CloseWindowsOnce();
+                if (this.SendChangeCharacter(retryTarget, now, first: false))
+                    return;
+            }
+        }
+
+        // 总超时从「第一次发指令」算起，不受重发重置影响
+        var elapsed = this.switchFirstAt == DateTime.MinValue
+            ? (now - this.pendingSince).TotalSeconds
+            : (now - this.switchFirstAt).TotalSeconds;
+
+        if (elapsed < SwitchTimeoutSeconds)
             return;
 
         // Lifestream 还在忙（排队/读图）就继续等，别在人家切到一半时判失败
-        if (this.LifestreamBusy() && (now - this.pendingSince).TotalSeconds < SwitchTimeoutSeconds * 2)
+        if (this.LifestreamBusy() && elapsed < SwitchTimeoutSeconds * 2)
         {
             this.nextActionAt = now.AddSeconds(5);
             return;
@@ -399,8 +518,9 @@ public sealed class Sweep
         if (target != null)
             target.CooldownUntil = CharacterEntry.ToUnix(now.AddMinutes(FailCooldownMinutes));
 
-        this.chat.Print($"[SubFleet] 切换 {this.pendingKey} 超时，跳过。");
+        this.chat.Print($"[SubFleet] 切换 {this.pendingKey} 超时（发了 {this.switchAttempts} 次），跳过。");
         this.pendingKey = string.Empty;
+        this.ResetSwitchState();
         this.config.SweepCursor++;
         this.Phase = SweepPhase.Idle;
         this.nextActionAt = now.AddSeconds(5);
@@ -413,6 +533,7 @@ public sealed class Sweep
         this.config.SweepActive = false;
         this.config.SweepCursor = 0;
         this.pendingKey = string.Empty;
+        this.ResetSwitchState();
         this.save();
 
         if (this.notifiedDone)
