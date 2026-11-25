@@ -46,6 +46,15 @@ public sealed unsafe class Move
     /// </summary>
     public const float ArriveSlack = 0.4f;
 
+    /// <summary>
+    /// 允许的「高度差」上限。
+    ///
+    /// 门/面板的 Position 挂在半空（门 43.6 vs 门口地面 41.5），人永远站不到那个高度上，
+    /// 所以到位判定只能按**平面距离**算，再给一个高度差容差。
+    /// 不这么改的话：落点 Y 换成地面的 41.5 → 3D 距离变成 2.5m → 超过判定线 → 每拍重落同一点 → 死循环。
+    /// </summary>
+    public const float MaxHeightGap = 3f;
+
     private readonly IObjectTable objects;
     private readonly IClientState clientState;
     private readonly IPluginLog log;
@@ -161,7 +170,20 @@ public sealed unsafe class Move
 
         var floor = this.QueryFloorY(destination);
         if (floor.HasValue)
+        {
             y = floor.Value;
+        }
+        else if (useTargetY)
+        {
+            // 查不到地板就**不要**用目标的 Y。
+            // 门和面板的 Position 挂在门牌/面板上半空（实测门 Y 43.6，门口地面 41.5），
+            // 直接拿它当落点高度会把人塞到门框上方 2.1 米的墙里：站是站住了，
+            // 但点 12 次门全没反应（00:33:28 那次）。
+            // 玩家现在的 Y 一定是站得住的地面，退回用它。
+            y = current.Y;
+            this.log.Debug(
+                $"[SubFleet] 查不到地板 {Fmt(destination)}（目标 Y {destination.Y:F1}），落点 Y 用玩家当前 {current.Y:F1}");
+        }
 
         this.StopPathing();
 
@@ -187,9 +209,11 @@ public sealed unsafe class Move
     /// <see cref="ApproachResult.Moving"/> ＝ 这一拍刚挪过去，下一拍再看；
     /// <see cref="ApproachResult.Blocked"/> ＝ 连着几次瞬移都没落下去，别再绕圈了。
     ///
-    /// 落点照 DailyRoutines 的做法：**直接落到目标坐标上**（它也是 TPSmart 到门口再交互）。
-    /// 旧版是落到「离目标 standOff 米」的圆周上，那个点正好压在判定线上，
-    /// 浮点误差一大就永远差那么一点 → 每三次换个 90° 方向重来 → 人就在房子周围左右弹。
+    /// 落点＝从目标沿「目标→玩家」方向退开 standOff×0.7 米。
+    /// 以前是**直接落到目标坐标上**，人就跟门框/面板柱重合，客户端一落地就把人往外推，
+    /// 于是「瞬移没站住」→ 反复重落 → 卡墙里（实测 00:18:42 门口 12 次全失败）。
+    /// 退开一点点仍然在判定线（standOff+0.4）以内：门 1.4m / 房间入口 1.26m / 面板 1.54m，
+    /// 下一拍就能判 Arrived，不会再左右弹。
     /// </summary>
     public ApproachResult Approach(Vector3 target, float standOff = InteractRange, int attempt = 0)
     {
@@ -208,7 +232,9 @@ public sealed unsafe class Move
         var pos = player.Position;
 
         // 先看有没有到：到了就什么都不做（这条永远优先，避免把「已经贴着」误判成「没站住」）
-        if (Vector3.Distance(pos, target) <= standOff + ArriveSlack)
+        // 判定＝平面距离够近 **且** 高度差在容差内（门/面板挂得比地面高，不能用 3D 距离）
+        if (Flat(pos, target) <= standOff + ArriveSlack
+            && MathF.Abs(pos.Y - target.Y) <= MaxHeightGap)
         {
             this.stuckTries = 0;
             this.lastLandingAt = DateTime.MinValue;
@@ -241,7 +267,7 @@ public sealed unsafe class Move
                 return ApproachResult.Blocked;
         }
 
-        var landing = target;
+        var landing = StandOffPoint(target, pos, standOff);
 
         if (this.stuckTries > 0)
         {
@@ -377,6 +403,22 @@ public sealed unsafe class Move
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 算一个「别压着目标站」的落点：从目标沿「目标→玩家」方向退 <c>standOff * 0.7</c> 米。
+    /// 玩家和目标已经完全重合（距离≈0）时没有方向可退，只能原样落到目标上。
+    /// </summary>
+    private static Vector3 StandOffPoint(Vector3 target, Vector3 player, float standOff)
+    {
+        var dx = player.X - target.X;
+        var dz = player.Z - target.Z;
+        var len = MathF.Sqrt((dx * dx) + (dz * dz));
+        if (len <= 0.05f)
+            return target;
+
+        var back = standOff * 0.7f;
+        return new Vector3(target.X + (dx / len * back), target.Y, target.Z + (dz / len * back));
     }
 
     private static float Flat(Vector3 a, Vector3 b)

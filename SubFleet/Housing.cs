@@ -71,6 +71,57 @@ public static unsafe class Housing
         }
     }
 
+    /// <summary>
+    /// 当前是不是在**部队房屋**里（含工房）或它家的院子里。
+    ///
+    /// 必须区分「在房屋区域」和「在自家部队房屋」：IndoorTerritory / OutdoorTerritory
+    /// 只说明人在某个房屋区域，个人房屋、别人家、部队里的个人房间全都满足。
+    /// 以前拿它当「已在部队房」用，于是从个人房屋里按开始会直接进房间，
+    /// 而不是先传送到部队房区。
+    /// </summary>
+    public static bool AtFcHouse()
+    {
+        var manager = HousingManager.Instance();
+        if (manager == null)
+            return false;
+
+        // 工房只存在于部队房屋里，进了工房就不用再判。
+        if (Workshop.InWorkshop)
+            return true;
+
+        if (manager->IndoorTerritory == null && manager->OutdoorTerritory == null)
+            return false;
+
+        if (!TryGetFcEstate(out var estate))
+            return false;
+
+        try
+        {
+            var current = manager->GetCurrentHouseId();
+
+            // 室外刚落地时归属可能还没算出来（Id 为 0）：此时不强行传送，
+            // 交给 StepHouseEntrance 按「离部队地块最近的门」走过去。
+            if (current.Id == 0)
+                return true;
+
+            var same = current.TerritoryTypeId == estate.TerritoryId
+                       && current.WardIndex == estate.WardIndex
+                       && current.PlotIndex == estate.PlotIndex;
+
+            log?.Debug(
+                $"[SubFleet] 房屋判定：当前 T{current.TerritoryTypeId} {current.WardIndex + 1}区"
+                + $"{current.PlotIndex + 1}号 · 部队 T{estate.TerritoryId} {estate.WardIndex + 1}区"
+                + $"{estate.PlotIndex + 1}号 · {(same ? "在部队房" : "不在部队房")}");
+
+            return same;
+        }
+        catch (Exception ex)
+        {
+            log?.Debug($"[SubFleet] 读当前房屋失败：{ex.Message}");
+            return true;    // 读不到就别拦，保持原来的行为
+        }
+    }
+
     /// <summary>一个可用的传送目标：以太之光 ID + 子索引。</summary>
     public readonly record struct TeleportTarget(uint Id, byte SubIndex, bool IsEstate);
 

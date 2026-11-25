@@ -29,6 +29,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly Config config;
     private readonly Move move;
+    private readonly CutsceneSkip cutscene;
     private readonly Collector collector;
     private readonly Roster roster;
     private readonly Sweep sweep;
@@ -49,6 +50,7 @@ public sealed class Plugin : IDalamudPlugin
         IChatGui chat,
         ISigScanner sigScanner,
         IDataManager dataManager,
+        IGameInteropProvider gameInterop,
         IPluginLog log)
     {
         this.pluginInterface = pluginInterface;
@@ -65,7 +67,8 @@ public sealed class Plugin : IDalamudPlugin
         this.config = pluginInterface.GetPluginConfig() as Config ?? new Config();
 
         this.move = new Move(pluginInterface, objects, clientState, log);
-        this.collector = new Collector(this.config, this.move, condition, chat, log);
+        this.cutscene = new CutsceneSkip(gameInterop, framework, log);
+        this.collector = new Collector(this.config, this.move, condition, chat, this.cutscene, log);
         this.roster = new Roster(this.config, clientState, playerState, chat, log, this.Save);
         this.sweep = new Sweep(this.config, this.roster, this.collector, pluginInterface, clientState, condition, chat, log, this.Save);
         this.ui = new Ui(this.config, this.collector, this.sweep, this.roster, this.Save);

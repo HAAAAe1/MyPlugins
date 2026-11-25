@@ -56,6 +56,7 @@ public sealed unsafe class Collector
     private readonly ICondition condition;
     private readonly IChatGui chat;
     private readonly IPluginLog log;
+    private readonly CutsceneSkip cutscene;
 
     private readonly TaskQueue queue = new();
 
@@ -142,12 +143,13 @@ public sealed unsafe class Collector
     /// <summary>这个时间之前不许瞬移：刚进屋/刚进工房时区域还在读，瞬移会被判「正在加载区域」。</summary>
     private DateTime moveGateUntil = DateTime.MinValue;
 
-    public Collector(Config config, Move move, ICondition condition, IChatGui chat, IPluginLog log)
+    public Collector(Config config, Move move, ICondition condition, IChatGui chat, CutsceneSkip cutscene, IPluginLog log)
     {
         this.config = config;
         this.move = move;
         this.condition = condition;
         this.chat = chat;
+        this.cutscene = cutscene;
         this.log = log;
     }
 
@@ -236,6 +238,9 @@ public sealed unsafe class Collector
         this.queue.Add("退出工房", this.StepExit, 60);
         this.queue.Start();
 
+        // 只在收取任务运行期间挂「潜艇过场可跳过」的钩子，任务一停就整段卸掉。
+        this.cutscene.Install();
+
         this.Status = "开始";
         return true;
     }
@@ -244,6 +249,9 @@ public sealed unsafe class Collector
     {
         if (this.Running)
             this.Say("已手动停止");
+
+        // 手动停、切角色前停，都要把跳过场的钩子卸掉：任务不跑了就不该碰过场判定。
+        this.cutscene.Uninstall();
 
         // 不管是手动停还是切角色前停，都顺手把潜艇列表关掉：
         // 之前切角色时窗户还挂在屏幕上，切完留在那儿，看着就像「收完不取消」。
@@ -401,11 +409,13 @@ public sealed unsafe class Collector
         if (Workshop.InWorkshop)
             return true;
 
+        // 室内：只有部队房屋才继续选工房；个人房屋 / 别人家 / 部队个人房间一律先传送到部队房区。
         if (Workshop.InHouse)
-            return this.StepRoomSelect();
+            return Housing.AtFcHouse() ? this.StepRoomSelect() : this.StepTeleportToEstate();
 
+        // 室外：只有站在部队房区里才走门；个人房区、别人家院子都要先传送。
         if (Workshop.Outdoors)
-            return this.StepHouseEntrance();
+            return Housing.AtFcHouse() ? this.StepHouseEntrance() : this.StepTeleportToEstate();
 
         return this.StepTeleportToEstate();
     }
@@ -418,12 +428,15 @@ public sealed unsafe class Collector
             return false;
         }
 
-        if (this.move.Territory == estate.TerritoryId)
+        // 注意：这里**不能**用「Territory 相同」当作「已经到部队房区」。
+        // 个人房屋、部队房屋经常在同一个住宅区，只看 Territory 会在这里无限等待，
+        // 于是从个人房区按开始永远不传送。真正到没到由 AtFcHouse 决定（上层已分流），
+        // 走到这里的都是「同区但不在部队房」，继续往下传送。
+        if (this.move.Territory == estate.TerritoryId && this.teleportTries == 0)
         {
-            // 已经在住宅区里了，但房屋指针还没切过来：等一拍。
-            this.SetStatus("已在住宅区，等待房屋数据…");
-            this.Wait(0.5);
-            return false;
+            this.log.Information(
+                $"[SubFleet] 当前在住宅区 T{estate.TerritoryId} 但不在部队房屋"
+                + $"（{estate.WardIndex + 1}区{estate.PlotIndex + 1}号），传送到部队房区");
         }
 
         if ((DateTime.UtcNow - this.lastTeleportAt).TotalSeconds < 5)
