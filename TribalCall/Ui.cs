@@ -17,6 +17,7 @@ public sealed class Ui
     private readonly Allowance allowance;
     private readonly Aetherytes aetherytes;
     private readonly QuestLauncher quests;
+    private readonly Combat combat;
     private readonly Action save;
 
     private bool open;
@@ -33,6 +34,7 @@ public sealed class Ui
         Allowance allowance,
         Aetherytes aetherytes,
         QuestLauncher quests,
+        Combat combat,
         Action save)
     {
         this.config = config;
@@ -41,6 +43,7 @@ public sealed class Ui
         this.allowance = allowance;
         this.aetherytes = aetherytes;
         this.quests = quests;
+        this.combat = combat;
         this.save = save;
     }
 
@@ -274,6 +277,21 @@ public sealed class Ui
         ImGui.TextDisabled(this.config.QuestBeforeNext
             ? "每个部族：切职业 → 传送 → 接满 → 做完交掉 → 再切下一套职业去下一站。"
             : "一路只接不做，全部接完再一起交给 Questionable（接完就切下一个职业）。");
+
+        ImGui.Spacing();
+        var autoAttack = this.config.AutoAttack;
+        if (ImGui.Checkbox("任务中自动按热键栏 1 / 2 / 3", ref autoAttack))
+        {
+            this.config.AutoAttack = autoAttack;
+            this.save();
+        }
+
+        ImGui.SameLine();
+        ImGui.TextDisabled(this.combat.LastAction == "还没有"
+            ? "还没按过"
+            : $"上次：{this.combat.LastAction}");
+
+        ImGui.TextDisabled("读的是热键栏第一页前三个格子；宏和道具会跳过。装 RotationSolver 之类的话请关掉它的自动。");
     }
 
     /// <summary>

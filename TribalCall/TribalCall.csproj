@@ -1,11 +1,11 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>0.1.3</Version>
+    <Version>0.1.4</Version>
     <Author>HAAAAe1</Author>
     <Name>TribalCall</Name>
     <Punchline>选几个蛮族，自动飞过去接日常任务</Punchline>
-    <Description>勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完任务后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；本插件不参与任务过程的执行。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。</Description>
+    <Description>勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完任务后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。</Description>
     <RepoUrl>https://github.com/HAAAAe1/MyPlugins</RepoUrl>
     <Tags>蛮族;部族;日常;beast tribe;allied society;daily;questionable</Tags>
     <CategoryTags>utility</CategoryTags>

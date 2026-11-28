@@ -66,6 +66,14 @@ public sealed class Config : IPluginConfiguration
     /// </summary>
     public bool QuestBeforeNext { get; set; } = true;
 
+    /// <summary>
+    /// 附近有敌人时，按热键栏第一页的 1 / 2 / 3 打两下。
+    ///
+    /// 不是循环，也不判断连击——123 本身连击由游戏判定，只负责「能按就按」。
+    /// 装了 RotationSolver 之类的话，请把它们自己的自动关掉，否则两边抢同一个 GCD。
+    /// </summary>
+    public bool AutoAttack { get; set; } = true;
+
     /// <summary>屏幕上挂一个小的额度浮窗，跟潜水艇那个一样：左键开合、右键拖动。</summary>
     public bool ShowFloatIcon { get; set; } = true;
 

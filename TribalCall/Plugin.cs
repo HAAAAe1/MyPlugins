@@ -26,6 +26,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Aetherytes aetherytes;
     private readonly Jobs jobs;
     private readonly QuestLauncher quests;
+    private readonly Combat combat;
     private readonly Travel travel;
     private readonly Runner runner;
     private readonly Ui ui;
@@ -55,17 +56,18 @@ public sealed class Plugin : IDalamudPlugin
         this.aetherytes = new Aetherytes(data, log);
         this.jobs = new Jobs(objects, log);
         this.quests = new QuestLauncher(pluginInterface, commands, log);
+        this.combat = new Combat(objects, condition, log);
         this.travel = new Travel(
             pluginInterface, condition, log,
             new PathCache(pluginInterface.GetPluginConfigDirectory(), log));
         this.runner = new Runner(
             this.config, this.travel, this.allowance, this.aetherytes, this.jobs, this.quests,
             objects, clientState, chat, log);
-        this.ui = new Ui(this.config, this.runner, this.travel, this.allowance, this.aetherytes, this.quests, this.Save);
+        this.ui = new Ui(this.config, this.runner, this.travel, this.allowance, this.aetherytes, this.quests, this.combat, this.Save);
 
         this.commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache",
+            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack",
         });
 
         this.commands.AddHandler(AliasName, new CommandInfo(this.OnCommand)
@@ -108,6 +110,10 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             this.runner.Tick();
+
+            // 只在「等 Questionable 做任务」的阶段按 123：
+            // 走路、传送、接任务的时候插手，会和它抢同一个方向盘。
+            this.combat.Tick(this.config, this.runner.CurrentStage == Stage.Questing);
         }
         catch (Exception ex)
         {
@@ -156,6 +162,12 @@ public sealed class Plugin : IDalamudPlugin
                 this.travel.ClearCache();
                 this.chat.Print("[蛮族召集] 寻路缓存已清空，下次会重新算。");
                 break;
+            case "attack":
+            case "fight":
+                this.config.AutoAttack = !this.config.AutoAttack;
+                this.Save();
+                this.chat.Print($"[蛮族召集] 任务中自动按热键栏 1/2/3：{(this.config.AutoAttack ? "开" : "关")}");
+                break;
             case "allow":
             case "quota":
                 var raw = this.allowance.Remaining;
@@ -174,7 +186,7 @@ public sealed class Plugin : IDalamudPlugin
 
                 break;
             default:
-                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear");
+                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack");
                 break;
         }
     }

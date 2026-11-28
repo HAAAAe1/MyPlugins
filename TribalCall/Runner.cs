@@ -702,9 +702,23 @@ public sealed class Runner
 
         if (alive.Count == 0)
         {
+            // 用的是「只做一个」的接口，正常情况下它自己就停了；
+            // 这里再按一次是因为老版本退回命令行时不一定停得干净。
+            this.quests.Stop();
+
             this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务都做完了。");
             this.Advance();
             return;
+        }
+
+        // 它要是顺着往下接了别的任务（以前接过的），立刻掐掉——
+        // 这一轮只做我们刚接的这批。
+        var doing = this.quests.CurrentQuest;
+        if (doing != 0 && !this.tribeQuestIds.Contains(doing))
+        {
+            this.log.Information($"[TribalCall] Questionable 跑去做别的任务 {doing}，让它停下");
+            this.quests.Stop();
+            this.Hint($"Questionable 去做别的任务了（{doing}），已经让它停在这一批。", 30);
         }
 
         var waited = (DateTime.UtcNow - this.stageSince).TotalSeconds;
