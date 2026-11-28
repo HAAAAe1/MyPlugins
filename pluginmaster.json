@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.1.0.0",
+    "AssemblyVersion": "0.1.2.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
-    "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。接完之后交给 Questionable 继续做，本插件不参与任务过程的执行。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。",
-    "Changelog": "0.1.0：首个公开版本。按部族类型（战斗 / 采集 / 生产）自动切套装 → 传送到该地图最近的大水晶 → 坐骑寻路到接取点 → 自动接下当日任务（每族最多 3 个）→ 接完交给 Questionable 开始执行。界面含剩余限额浮窗，左键开合主窗、右键拖动。",
+    "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。接完之后交给 Questionable 继续做，本插件不参与任务过程的执行。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
+    "Changelog": "0.1.2：记住走过的路。寻路结果按「地图 + 目标点 + 是否飞行」存进 pathcache.json，第二次去同一个据点直接复用折线，零 A*；只有路径断了才重发，不再每 2.5 秒问一次 vnavmesh。修掉了 Path.MoveTo 单点重载不存在的订阅错误（以前一直静默落到每次重算的接口）。新增 /tc cache 查看、/tc cache clear 清空。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1795849034,
+    "LastUpdate": 1795898143,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.0.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.0.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.2.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.2.zip"
   }
 ]

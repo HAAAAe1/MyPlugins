@@ -167,6 +167,16 @@ public sealed class Ui
             nav ? "vnavmesh ✓" : "vnavmesh ✗");
 
         ImGui.Spacing();
+        ImGui.TextDisabled($"已存路线 {this.travel.CacheCount} 条 · 命中 {this.travel.CacheHits}"
+                           + $" · 实算 {this.travel.Pathfinds}");
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("走过的路会记住（pathcache.json），下次去同一个点直接复用，不再重算 A*。");
+
+        if (ImGui.SmallButton("清空路线缓存"))
+            this.travel.ClearCache();
+
+        ImGui.Spacing();
 
         if (this.runner.Running)
         {

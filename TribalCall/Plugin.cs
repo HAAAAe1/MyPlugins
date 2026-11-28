@@ -55,7 +55,9 @@ public sealed class Plugin : IDalamudPlugin
         this.aetherytes = new Aetherytes(data, log);
         this.jobs = new Jobs(objects, log);
         this.quests = new QuestLauncher(pluginInterface, commands, log);
-        this.travel = new Travel(pluginInterface, condition, log);
+        this.travel = new Travel(
+            pluginInterface, condition, log,
+            new PathCache(pluginInterface.GetPluginConfigDirectory(), log));
         this.runner = new Runner(
             this.config, this.travel, this.allowance, this.aetherytes, this.jobs, this.quests,
             objects, clientState, chat, log);
@@ -63,7 +65,7 @@ public sealed class Plugin : IDalamudPlugin
 
         this.commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte",
+            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache",
         });
 
         this.commands.AddHandler(AliasName, new CommandInfo(this.OnCommand)
@@ -95,6 +97,7 @@ public sealed class Plugin : IDalamudPlugin
         this.commands.RemoveHandler(AliasName);
 
         this.runner.Stop();
+        this.travel.FlushCache();
         this.Save();
     }
 
@@ -142,6 +145,16 @@ public sealed class Plugin : IDalamudPlugin
                 this.chat.Print($"[蛮族召集] 今日剩余限额：{(this.allowance.Remaining < 0 ? "读不到" : $"{this.allowance.Remaining}/{Allowance.Max}")}（{Allowance.ResetText}）");
                 this.chat.Print($"[蛮族召集] Lifestream：{(this.travel.HasLifestream ? "有" : "没有")}"
                                 + $" · vnavmesh：{(this.travel.HasNavmesh ? "有" : "没有")}");
+                this.chat.Print($"[蛮族召集] 已存路线 {this.travel.CacheCount} 条 · 本次命中 {this.travel.CacheHits}"
+                                + $" · 实算 A* {this.travel.Pathfinds}");
+                break;
+            case "cache":
+                this.chat.Print($"[蛮族召集] 已存路线 {this.travel.CacheCount} 条 · 本次命中 {this.travel.CacheHits}"
+                                + $" · 实算 A* {this.travel.Pathfinds}");
+                break;
+            case "cache clear":
+                this.travel.ClearCache();
+                this.chat.Print("[蛮族召集] 寻路缓存已清空，下次会重新算。");
                 break;
             case "allow":
             case "quota":
@@ -161,7 +174,7 @@ public sealed class Plugin : IDalamudPlugin
 
                 break;
             default:
-                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号");
+                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear");
                 break;
         }
     }

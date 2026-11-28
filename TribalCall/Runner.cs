@@ -78,6 +78,12 @@ public sealed class Runner
     /// <summary>正在切的套装号（1 起）。</summary>
     private int switchTarget;
 
+    /// <summary>当前目标发起过几次异步寻路。到 3 次还走不到就交给即时寻路兜底。</summary>
+    private int pathTries;
+
+    /// <summary>当前目标重接了几次缓存折线。到 4 次还到不了说明这条缓存不准了，删掉重算。</summary>
+    private int followTries;
+
     /// <summary>这一轮接到的任务，交给 Questionable 时按顺序点名。</summary>
     private readonly List<uint> acceptedQuestIds = new();
 
@@ -149,6 +155,7 @@ public sealed class Runner
         this.queue = tribes;
         this.index = 0;
         this.acceptedQuestIds.Clear();
+        this.travel.ResetCounters();
 
         if (this.config.AutoStartQuestionable && !this.quests.Available)
             this.chat.Print("[蛮族召集] 没检测到 Questionable 的 IPC，接完后会退回 /qst start。");
@@ -364,6 +371,11 @@ public sealed class Runner
         this.stageSince = DateTime.UtcNow;
         this.lastHintAt = DateTime.MinValue;
         this.lastMoveCommand = DateTime.MinValue;
+        this.pathTries = 0;
+        this.followTries = 0;
+
+        // 上一站可能还有没算完的寻路，先掐掉，免得算完把折线发到这一站来
+        this.travel.CancelPath();
         this.Status = $"走去 {tribe.ShortName} 的接取点";
     }
 
@@ -414,7 +426,23 @@ public sealed class Runner
             this.travel.TryMount();
         }
 
-        // 每 2.5 秒确认一次路线还在跑；断了就重发（被别的插件抢走或者寻路失败）
+        var territory = this.clientState.TerritoryType;
+
+        // 上一条异步寻路算完了就自动下发折线；没算完就先等着，别叠第二条命令上去
+        if (this.travel.Busy)
+        {
+            if (!this.travel.PollPath(territory))
+            {
+                this.Hint("没走过这条，正在算路…", 6);
+                return;
+            }
+
+            this.lastMoveCommand = DateTime.UtcNow;
+        }
+
+        // 上一段路断了（被击退、被别的插件抢走、刚上坐骑中断）才重发。
+        // 正常在走的时候一次都不发——以前是无条件每 2.5 秒问一遍 vnavmesh，
+        // 那个接口每次都重跑完整 A*，同一条路一天要被算几十遍。
         if (!this.travel.PathRunning
             && (DateTime.UtcNow - this.lastMoveCommand).TotalSeconds > 2.5)
         {
@@ -422,6 +450,34 @@ public sealed class Runner
 
             // 只有骑上坐骑才值得尝试飞行；飞不了就退回地面跑，别死磕
             var fly = this.config.AllowFly && this.travel.Mounted;
+
+            // 一档：这条路以前算过，折线就在盘上，直接交回去走，零 A*。
+            // 但同一条缓存连着接 4 次还没走到，说明它对这个落点已经不准了（地图改动、
+            // 上次录在别的高度），删掉重算，别一直拿一条废折线来回蹭。
+            if (this.followTries < 4
+                && this.travel.TryFollowCached(territory, player.Position, tribe.Position, fly))
+            {
+                this.followTries++;
+                this.Hint($"沿上次存的路线过去…还差 {flat:F0} 米", 15);
+                return;
+            }
+
+            if (this.followTries >= 4)
+            {
+                this.travel.ForgetCached(territory, tribe.Position, fly);
+                this.followTries = 0;
+            }
+
+            // 二档：真没算过，异步算一次，算出来的折线会被记住。
+            // 同一个点最多算 3 次，再算不出来就交给三档的即时寻路兜底。
+            if (this.pathTries < 3 && this.travel.RequestPath(player.Position, tribe.Position, fly))
+            {
+                this.pathTries++;
+                this.Hint("没走过这条，正在算路…", 6);
+                return;
+            }
+
+            // 三档：vnavmesh 太老没有异步接口，或者上面两档都不成，退回每次重算的那个
             if (!this.travel.MoveTo(tribe.Position, fly) && fly)
                 this.travel.MoveTo(tribe.Position, false);
         }
