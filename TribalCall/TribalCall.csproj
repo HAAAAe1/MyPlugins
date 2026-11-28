@@ -1,0 +1,20 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+
+  <PropertyGroup>
+    <Version>0.1.0</Version>
+    <Author>HAAAAe1</Author>
+    <Name>TribalCall</Name>
+    <Punchline>选几个蛮族，自动飞过去接日常任务</Punchline>
+    <Description>勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。接完之后交给 Questionable 继续做，本插件不参与任务过程的执行。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。</Description>
+    <RepoUrl>https://github.com/HAAAAe1/MyPlugins</RepoUrl>
+    <Tags>蛮族;部族;日常;beast tribe;allied society;daily;questionable</Tags>
+    <CategoryTags>utility</CategoryTags>
+    <AssemblyName>TribalCall</AssemblyName>
+    <RootNamespace>TribalCall</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+  </PropertyGroup>
+
+</Project>

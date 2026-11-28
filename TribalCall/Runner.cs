@@ -1,0 +1,673 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Control;
+
+namespace TribalCall;
+
+public enum Stage
+{
+    Idle,
+
+    /// <summary>正在切套装，等换装动作落地。</summary>
+    SwitchingJob,
+
+    /// <summary>看着这一站该做什么：换图还是走过去。</summary>
+    Preparing,
+
+    /// <summary>等 Lifestream 把图换过去。</summary>
+    Teleporting,
+
+    /// <summary>vnavmesh 正在走。</summary>
+    Walking,
+
+    /// <summary>到点了，正在对话/接任务。</summary>
+    AtSpot,
+
+    /// <summary>全部跑完。</summary>
+    Done,
+}
+
+/// <summary>
+/// 跑腿状态机。只有一件事：把玩家送到每个部族的接取点，并且把任务接下来。
+///
+/// 刻意不碰任务过程——接了之后谁去做、怎么做，是 Questionable 的事。
+/// 这里多写一行，就是在跟它抢方向盘。
+/// </summary>
+public sealed class Runner
+{
+    private const float ArriveDistance = 4.5f;
+    private const float TeleportTimeoutSeconds = 120f;
+    private const float WalkTimeoutSeconds = 480f;
+    private const float InteractTimeoutSeconds = 25f;
+
+    private readonly Config config;
+    private readonly Travel travel;
+    private readonly Allowance allowance;
+    private readonly Aetherytes aetherytes;
+    private readonly Jobs jobs;
+    private readonly QuestLauncher quests;
+    private readonly IObjectTable objects;
+    private readonly IClientState clientState;
+    private readonly IChatGui chat;
+    private readonly IPluginLog log;
+
+    private List<Tribe> queue = new();
+    private int index;
+
+    private Stage stage = Stage.Idle;
+    private DateTime stageSince = DateTime.MinValue;
+    private DateTime lastMoveCommand = DateTime.MinValue;
+
+    /// <summary>上一次往聊天框写过程提示的时间，用来压住刷屏。</summary>
+    private DateTime lastHintAt = DateTime.MinValue;
+
+    /// <summary>坐骑重试计数，别一拍一次地按。</summary>
+    private DateTime lastMountAt = DateTime.MinValue;
+    private int mountTries;
+
+    private HashSet<uint> knownQuests = new();
+    private int interactTries;
+    private int listTries;
+
+    /// <summary>正在切的套装号（1 起）。</summary>
+    private int switchTarget;
+
+    /// <summary>这一轮接到的任务，交给 Questionable 时按顺序点名。</summary>
+    private readonly List<uint> acceptedQuestIds = new();
+
+    /// <summary>这一个部族已经接到几个任务。</summary>
+    private int acceptedThisTribe;
+
+    public Runner(
+        Config config,
+        Travel travel,
+        Allowance allowance,
+        Aetherytes aetherytes,
+        Jobs jobs,
+        QuestLauncher quests,
+        IObjectTable objects,
+        IClientState clientState,
+        IChatGui chat,
+        IPluginLog log)
+    {
+        this.config = config;
+        this.travel = travel;
+        this.allowance = allowance;
+        this.aetherytes = aetherytes;
+        this.jobs = jobs;
+        this.quests = quests;
+        this.objects = objects;
+        this.clientState = clientState;
+        this.chat = chat;
+        this.log = log;
+    }
+
+    public bool Running => this.stage is not (Stage.Idle or Stage.Done);
+
+    public Stage CurrentStage => this.stage;
+
+    public string Status { get; private set; } = "空闲";
+
+    public string Progress => this.queue.Count == 0
+        ? string.Empty
+        : $"{Math.Min(this.index + 1, this.queue.Count)}/{this.queue.Count}";
+
+    public Tribe? Current => this.index >= 0 && this.index < this.queue.Count ? this.queue[this.index] : null;
+
+    public void Start()
+    {
+        var tribes = this.config.Resolve();
+        if (tribes.Count == 0)
+        {
+            this.chat.Print("[蛮族召集] 先勾几个部族再开始。");
+            return;
+        }
+
+        if (!this.travel.HasLifestream)
+            this.chat.Print("[蛮族召集] 没检测到 Lifestream，跨图传送会失败。");
+
+        // 额度先看一眼，只做提示。读数还没在实机上跟游戏里的数字对过，
+        // 所以不让它决定「跑不跑」——宁可多跑一趟，也不能因为读错而罢工。
+        var remaining = this.allowance.Remaining;
+        if (remaining == 0)
+            this.chat.Print($"[蛮族召集] 今日剩余限额 0/{Allowance.Max}，可能一个都接不到。{Allowance.ResetText}。");
+
+        var want = tribes.Count * 3;
+        if (remaining > 0)
+        {
+            this.chat.Print(remaining >= want
+                ? $"[蛮族召集] 今日剩余限额 {remaining}/{Allowance.Max}，够跑这 {tribes.Count} 个部族。"
+                : $"[蛮族召集] 今日只剩 {remaining} 个限额，接到用完就停。");
+        }
+
+        this.queue = tribes;
+        this.index = 0;
+        this.acceptedQuestIds.Clear();
+
+        if (this.config.AutoStartQuestionable && !this.quests.Available)
+            this.chat.Print("[蛮族召集] 没检测到 Questionable 的 IPC，接完后会退回 /qst start。");
+
+        this.chat.Print($"[蛮族召集] 开始，共 {tribes.Count} 个部族。");
+        this.BeginTribe();
+    }
+
+    /// <summary>
+    /// 开始跑当前这一站：先换成这个部族要求的套装，再出发。
+    ///
+    /// 换装放在传送前，不是到达后——传送动画那几秒正好用来换，
+    /// 到了就能直接接任务，不用站在原地等换装动作做完。
+    /// </summary>
+    private void BeginTribe()
+    {
+        var tribe = this.Current;
+        if (tribe == null)
+        {
+            this.Finish();
+            return;
+        }
+
+        var gearset = this.config.GearsetFor(tribe);
+
+        if (!this.config.AutoSwitchGearset || gearset <= 0)
+        {
+            this.BeginPreparing();
+            return;
+        }
+
+        this.switchTarget = gearset;
+
+        // 已经穿着这套了，别白切一次（掉 buff、断坐骑、还要等 1-2 秒）
+        if (this.jobs.CurrentGearsetIndex == gearset - 1)
+        {
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 已经是套装 #{gearset}，直接出发。");
+            this.BeginPreparing();
+            return;
+        }
+
+        this.chat.Print($"[蛮族召集] {tribe.ShortName}（{tribe.KindText}）：切套装 #{gearset}");
+        this.stage = Stage.SwitchingJob;
+        this.stageSince = DateTime.UtcNow;
+        this.lastHintAt = DateTime.MinValue;
+        this.Status = $"{tribe.ShortName}：切套装 #{gearset}";
+
+        if (!this.jobs.Equip(gearset))
+        {
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 切套装 #{gearset} 没发出去，按当前职业跑。");
+            this.BeginPreparing();
+        }
+    }
+
+    private void BeginPreparing()
+    {
+        this.stage = Stage.Preparing;
+        this.stageSince = DateTime.UtcNow;
+        this.Status = this.queue.Count > 0 ? $"准备去 {this.queue[this.index].ShortName}" : "空闲";
+    }
+
+    public void Stop()
+    {
+        this.travel.StopPath();
+        this.stage = Stage.Idle;
+        this.queue.Clear();
+        this.index = 0;
+        this.Status = "已停止";
+    }
+
+    public void Tick()
+    {
+        if (this.stage is Stage.Idle or Stage.Done)
+            return;
+
+        var tribe = this.Current;
+        if (tribe == null)
+        {
+            this.Finish();
+            return;
+        }
+
+        switch (this.stage)
+        {
+            case Stage.SwitchingJob:
+                this.TickSwitchingJob();
+                break;
+            case Stage.Preparing:
+                this.TickPreparing(tribe);
+                break;
+            case Stage.Teleporting:
+                this.TickTeleporting(tribe);
+                break;
+            case Stage.Walking:
+                this.TickWalking(tribe);
+                break;
+            case Stage.AtSpot:
+                this.TickAtSpot(tribe);
+                break;
+        }
+    }
+
+    // ── 各阶段 ──────────────────────────────────────────────
+
+    private void TickSwitchingJob()
+    {
+        var target = this.switchTarget - 1;
+        var current = this.jobs.CurrentGearsetIndex;
+        var elapsed = (DateTime.UtcNow - this.stageSince).TotalSeconds;
+
+        // 换装有动作时间（1-2 秒），期间 CurrentGearsetIndex 还是旧值
+        if (current != target && elapsed <= 6)
+            return;
+
+        if (current == target)
+            this.chat.Print($"[蛮族召集] 已切到套装 #{this.switchTarget}，准备传送。");
+        else
+            this.chat.Print($"[蛮族召集] 没切到套装 #{this.switchTarget}（现在是 #{current + 1}），按当前职业跑。");
+
+        this.BeginPreparing();
+    }
+
+    private void TickPreparing(Tribe tribe)
+    {
+        if (this.clientState.TerritoryType == tribe.TerritoryId)
+        {
+            this.chat.Print($"[蛮族召集] 已经在 {tribe.PlaceName}，直接走去接取点。");
+            this.log.Information($"[TribalCall] 已经在 {tribe.PlaceName}，直接走");
+            this.BeginWalk(tribe);
+            return;
+        }
+
+        if (!this.travel.HasLifestream)
+        {
+            this.Fail($"{tribe.ShortName}：没装 Lifestream，传不过去");
+            return;
+        }
+
+        if (this.travel.LifestreamBusy)
+        {
+            this.Hint("Lifestream 还在忙（上一条传送没结束），等它空出来再发。", 10);
+            return;
+        }
+
+        // 传送点用查表算出来的「同图最近大水晶」，内置行号只当兜底
+        var nearest = this.aetherytes.For(tribe);
+        var aetheryteId = nearest?.Id ?? tribe.AetheryteId;
+        var aetheryteName = nearest?.Name ?? tribe.AetheryteName;
+
+        if (!this.travel.TeleportToAetheryte(aetheryteId, aetheryteName))
+        {
+            this.Fail($"{tribe.ShortName}：Lifestream 传送没发出去");
+            return;
+        }
+
+        this.chat.Print($"[蛮族召集] 传送去 {tribe.PlaceName}（{aetheryteName}），读条中…");
+        this.stage = Stage.Teleporting;
+        this.stageSince = DateTime.UtcNow;
+        this.lastHintAt = DateTime.MinValue;
+        this.Status = $"传送去 {tribe.PlaceName}（{aetheryteName}）";
+    }
+
+    private void TickTeleporting(Tribe tribe)
+    {
+        if (this.clientState.TerritoryType == tribe.TerritoryId && this.objects.LocalPlayer != null)
+        {
+            // 刚落地时人物还没站住，等一小会儿再算路线
+            if ((DateTime.UtcNow - this.stageSince).TotalSeconds < 1.5)
+                return;
+
+            this.BeginWalk(tribe);
+            return;
+        }
+
+        var waited = (DateTime.UtcNow - this.stageSince).TotalSeconds;
+
+        if (waited > TeleportTimeoutSeconds)
+        {
+            this.Fail($"{tribe.ShortName}：等传送超时（{TeleportTimeoutSeconds:F0} 秒）");
+            return;
+        }
+
+        // 读条那十几秒本来就安静，隔一会儿报一句，别让人以为卡死了
+        if (waited > 8)
+            this.Hint($"等读条 / 过图中…已 {waited:F0} 秒", 12);
+    }
+
+    private void BeginWalk(Tribe tribe)
+    {
+        if (!this.travel.HasNavmesh)
+        {
+            this.Fail($"{tribe.ShortName}：没装 vnavmesh，走不过去");
+            return;
+        }
+
+        var player = this.objects.LocalPlayer;
+        var distance = player == null ? -1f : Flat(player.Position, tribe.Position);
+        this.chat.Print(distance >= 0
+            ? $"[蛮族召集] 开始走，离接取点还有 {distance:F0} 米。"
+            : "[蛮族召集] 开始走。");
+
+        // 传送落地是站着的，vnavmesh 只管走不管骑。远路先上坐骑，能飞才飞得起来。
+        this.mountTries = 0;
+        this.lastMountAt = DateTime.UtcNow;
+        if (distance > 20)
+        {
+            this.chat.Print(this.travel.TryMount()
+                ? "[蛮族召集] 上坐骑，骑马过去。"
+                : "[蛮族召集] 坐骑没上成（战斗中或没解锁），先跑。");
+        }
+
+        this.stage = Stage.Walking;
+        this.stageSince = DateTime.UtcNow;
+        this.lastHintAt = DateTime.MinValue;
+        this.lastMoveCommand = DateTime.MinValue;
+        this.Status = $"走去 {tribe.ShortName} 的接取点";
+    }
+
+    private void TickWalking(Tribe tribe)
+    {
+        var player = this.objects.LocalPlayer;
+        if (player == null)
+            return;
+
+        // 判到位只看平面距离 + 一个高度容差。
+        // NPC 站在台阶/平台上时，它的 Y 比脚下地面高一截，用 3D 距离会永远差那么一米到不了，
+        // 表现就是「在旁边来来回回走个不停」。这个坑在潜水艇插件上踩过一次。
+        var flat = Flat(player.Position, tribe.Position);
+        var heightGap = MathF.Abs(player.Position.Y - tribe.Position.Y);
+
+        if (flat <= ArriveDistance && heightGap <= 10f)
+        {
+            this.travel.StopPath();
+            this.BeginAtSpot(tribe);
+            return;
+        }
+
+        if ((DateTime.UtcNow - this.stageSince).TotalSeconds > WalkTimeoutSeconds)
+        {
+            this.Fail($"{tribe.ShortName}：走了 {WalkTimeoutSeconds:F0} 秒还没到（平面还差 {flat:F0} 米）");
+            return;
+        }
+
+        // 走不动了但已经很近：vnavmesh 遇到台阶、门槛会放弃，剩下这十几米自己凑过去就行
+        // 接任务时按 20 米内找 NPC，够得着
+        if (flat <= 12f
+            && this.lastMoveCommand != DateTime.MinValue
+            && !this.travel.PathRunning
+            && (DateTime.UtcNow - this.lastMoveCommand).TotalSeconds > 1.5)
+        {
+            this.chat.Print($"[蛮族召集] 剩下 {flat:F0} 米 vnavmesh 不肯走，就地找 NPC。");
+            this.travel.StopPath();
+            this.BeginAtSpot(tribe);
+            return;
+        }
+
+        // 走路阶段一路盯着坐骑：被打下马、飞行落地断坐骑，都要重新骑
+        if (flat > 20 && !this.travel.Mounted && !this.travel.InCombat && this.mountTries < 8
+            && (DateTime.UtcNow - this.lastMountAt).TotalSeconds > 3)
+        {
+            this.lastMountAt = DateTime.UtcNow;
+            this.mountTries++;
+            this.travel.TryMount();
+        }
+
+        // 每 2.5 秒确认一次路线还在跑；断了就重发（被别的插件抢走或者寻路失败）
+        if (!this.travel.PathRunning
+            && (DateTime.UtcNow - this.lastMoveCommand).TotalSeconds > 2.5)
+        {
+            this.lastMoveCommand = DateTime.UtcNow;
+
+            // 只有骑上坐骑才值得尝试飞行；飞不了就退回地面跑，别死磕
+            var fly = this.config.AllowFly && this.travel.Mounted;
+            if (!this.travel.MoveTo(tribe.Position, fly) && fly)
+                this.travel.MoveTo(tribe.Position, false);
+        }
+
+        // 走路是最安静的阶段，隔十几秒报一次剩多远，卡住了也能立刻看出来
+        if (this.travel.PathRunning)
+            this.Hint($"走过去中…还差 {flat:F0} 米", 15);
+        else if (!this.travel.NavReady)
+            this.Hint("导航网格还在生成，等它好了会自动走。", 10);
+        else
+            this.Hint($"vnavmesh 没接下这趟路（离接取点 {flat:F0} 米），正在重试", 8);
+    }
+
+    private void BeginAtSpot(Tribe tribe)
+    {
+        var npc = this.NearestQuestNpc(tribe);
+        this.chat.Print(npc == null
+            ? $"[蛮族召集] 到位置了，附近没找到可交互的 NPC，先按自动交互试试。"
+            : $"[蛮族召集] 到位置了，找 {npc.Name} 接任务。");
+
+        this.stage = Stage.AtSpot;
+        this.stageSince = DateTime.UtcNow;
+        this.lastHintAt = DateTime.MinValue;
+        this.knownQuests = SnapshotQuests();
+        this.interactTries = 0;
+        this.listTries = 0;
+        this.acceptedThisTribe = 0;
+        this.Status = $"在 {tribe.ShortName} 接任务";
+    }
+
+    private void TickAtSpot(Tribe tribe)
+    {
+        // 接没接上，看任务列表里有没有多出新 id。这个信号比「窗口关了」可靠：
+        // 窗口会被别的插件关掉、会被动画挡掉，但任务列表不会骗人。
+        // 记 id 而不是只数个数——等下要把这些 id 交给 Questionable 点名做。
+        var current = SnapshotQuests();
+        var fresh = current.Where(id => !this.knownQuests.Contains(id)).ToList();
+
+        if (fresh.Count > 0)
+        {
+            this.acceptedThisTribe += fresh.Count;
+            this.acceptedQuestIds.AddRange(fresh);
+            this.knownQuests = current;
+
+            var left = this.allowance.Remaining;
+            this.chat.Print(left >= 0
+                ? $"[蛮族召集] {tribe.ShortName} 接到第 {this.acceptedThisTribe} 个，今日剩余限额 {left}/{Allowance.Max}。"
+                : $"[蛮族召集] {tribe.ShortName} 接到第 {this.acceptedThisTribe} 个。");
+
+            if (left == 0)
+                this.chat.Print($"[蛮族召集] 限额看起来已经用完。{Allowance.ResetText}。");
+
+            // 一个部族一天能接三个，接完一个还得接着接，别急着走
+            this.listTries = 0;
+            this.interactTries = 0;
+            this.stageSince = DateTime.UtcNow;
+            this.Status = $"{tribe.ShortName}：已接 {this.acceptedThisTribe} 个，继续";
+            return;
+        }
+
+        // 一个部族一天就三个，接到三个立刻走，不用再干等那段收尾时间
+        if (this.acceptedThisTribe >= 3)
+        {
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 三个都接了，去下一个。");
+            this.Advance();
+            return;
+        }
+
+        // 任务列表（当天有哪几个可接）——选第一个
+        if (Addons.Shown(Addons.SelectIconString) && this.listTries < 6)
+        {
+            if (Addons.Fire(Addons.SelectIconString, 0))
+            {
+                this.listTries++;
+                this.log.Information($"[TribalCall] 任务列表选第 1 项（第 {this.listTries} 次）");
+            }
+
+            return;
+        }
+
+        // 任务详情页的「接受」。DR 的自动接任务会点这个，没装 DR 时由我们兜底。
+        if (Addons.Shown(Addons.JournalAccept) && this.listTries < 6)
+        {
+            if (Addons.Fire(Addons.JournalAccept, 0))
+                this.listTries++;
+
+            return;
+        }
+
+        var waited = (DateTime.UtcNow - this.stageSince).TotalSeconds;
+
+        if (waited > InteractTimeoutSeconds)
+        {
+            if (this.acceptedThisTribe == 0)
+                this.chat.Print($"[蛮族召集] {tribe.ShortName} 没接到任务（今天可能已经接完了）。");
+            else
+                this.chat.Print($"[蛮族召集] {tribe.ShortName} 一共接了 {this.acceptedThisTribe} 个，去下一个。");
+
+            this.Advance();
+            return;
+        }
+
+        // 站在 NPC 面前半天没动静，是最容易被当成「卡死」的一段，报一句现在在点哪个窗口
+        if (waited > 8)
+        {
+            var waiting = Addons.Shown(Addons.SelectIconString) ? "在任务列表里选任务"
+                : Addons.Shown(Addons.JournalAccept) ? "在任务详情页点接受"
+                : "在点 NPC 对话（可能被别的窗口挡着）";
+            this.Hint($"还没接到任务，{waiting}…已 {waited:F0} 秒", 8);
+        }
+
+        if (!this.config.AutoInteract || this.interactTries >= 3)
+            return;
+
+        if ((DateTime.UtcNow - this.stageSince).TotalSeconds < 1.0 + (this.interactTries * 4))
+            return;
+
+        var npc = this.NearestQuestNpc(tribe);
+        if (npc == null)
+            return;
+
+        this.interactTries++;
+        this.Interact(npc);
+        this.log.Information($"[TribalCall] 交互 {npc.Name}（第 {this.interactTries} 次）");
+    }
+
+    // ── 工具 ────────────────────────────────────────────────
+
+    /// <summary>
+    /// 阶段内的进度提示。同一类提示最多每 <paramref name="everySeconds"/> 秒一条，
+    /// 既不刷屏，也不会让人对着一行「开始」干等几分钟不知道在干嘛。
+    /// </summary>
+    private void Hint(string text, double everySeconds)
+    {
+        if ((DateTime.UtcNow - this.lastHintAt).TotalSeconds < everySeconds)
+            return;
+
+        this.lastHintAt = DateTime.UtcNow;
+        this.chat.Print($"[蛮族召集] {text}");
+    }
+
+    /// <summary>接取点附近最近的可交互 NPC。</summary>
+    private IGameObject? NearestQuestNpc(Tribe tribe)
+    {
+        return this.objects
+            .Where(o => o.IsValid() && o.ObjectKind is ObjectKind.EventNpc or ObjectKind.EventObj)
+            .Select(o => (Obj: o, Distance: Vector3.Distance(o.Position, tribe.Position)))
+            .Where(x => x.Distance <= 20f)
+            .OrderBy(x => x.Distance)
+            .Select(x => (IGameObject?)x.Obj)
+            .FirstOrDefault();
+    }
+
+    private unsafe bool Interact(IGameObject obj)
+    {
+        if (obj == null || !obj.IsValid())
+            return false;
+
+        var system = TargetSystem.Instance();
+        if (system == null)
+            return false;
+
+        return system->InteractWithObject(
+            (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)obj.Address, true) != 0;
+    }
+
+    /// <summary>当前身上已接的普通任务 id。接任务前后的差集就是「新接了几个」。</summary>
+    private static unsafe HashSet<uint> SnapshotQuests()
+    {
+        var set = new HashSet<uint>();
+        var manager = QuestManager.Instance();
+        if (manager == null)
+            return set;
+
+        foreach (var quest in manager->NormalQuests)
+        {
+            if (quest.QuestId != 0)
+                set.Add(quest.QuestId);
+        }
+
+        return set;
+    }
+
+    private static float Flat(Vector3 a, Vector3 b)
+    {
+        var dx = a.X - b.X;
+        var dz = a.Z - b.Z;
+        return MathF.Sqrt((dx * dx) + (dz * dz));
+    }
+
+    private void Advance()
+    {
+        this.travel.StopPath();
+        this.index++;
+        this.stageSince = DateTime.UtcNow;
+        this.lastMoveCommand = DateTime.MinValue;
+
+        if (this.index >= this.queue.Count)
+        {
+            this.Finish();
+            return;
+        }
+
+        // 下一站可能要求另一种职业（战斗/生产/采集），走之前先换
+        this.BeginTribe();
+    }
+
+    private void Finish(string? note = null)
+    {
+        this.stage = Stage.Done;
+        this.Status = "全部跑完";
+        this.chat.Print(note == null
+            ? $"[蛮族召集] 跑完了，这轮一共接到 {this.acceptedQuestIds.Count} 个任务。"
+            : $"[蛮族召集] {note}。{Allowance.ResetText}。");
+
+        // 把手交出去：接完就让它开始，不用再去 Questionable 窗口点播放键
+        if (this.config.AutoStartQuestionable)
+            this.StartQuestionable();
+
+        // 回到 Idle 之前留个 Done 状态，UI 上能看出「刚刚跑完」而不是「没启动过」
+        this.stage = Stage.Idle;
+        this.Status = note == null ? "全部跑完 · 已交给 Questionable" : $"{note} · 已交给 Questionable";
+    }
+
+    private void StartQuestionable()
+    {
+        if (this.acceptedQuestIds.Count == 0)
+        {
+            this.chat.Print("[蛮族召集] 这轮没接到任务，没什么可交给 Questionable 的。");
+            return;
+        }
+
+        if (this.quests.Running)
+            this.log.Information("[TribalCall] Questionable 已经在跑，仍然点名第一个任务");
+
+        // 点第一个，剩下的靠它自己的队列——一口气塞四个进去只会打架
+        if (this.quests.Start(this.acceptedQuestIds[0]))
+            this.chat.Print($"[蛮族召集] 已让 Questionable 开始（共 {this.acceptedQuestIds.Count} 个任务待做）。");
+        else
+            this.chat.Print("[蛮族召集] 叫不动 Questionable，去它窗口手动点开始。");
+    }
+
+    private void Fail(string reason)
+    {
+        this.travel.StopPath();
+        this.chat.Print($"[蛮族召集] {reason}");
+        this.Advance();
+    }
+}

@@ -26,8 +26,39 @@
     "IsHide": false,
     "LastUpdate": 1792862921,
     "DownloadCount": 0,
-    "RepoUrl": "https://gitee.com/camerAAA/MyPlugins",
-    "DownloadLinkInstall": "https://gitee.com/camerAAA/MyPlugins/raw/main/dist/SubFleet-1.0.7.zip",
-    "DownloadLinkUpdate": "https://gitee.com/camerAAA/MyPlugins/raw/main/dist/SubFleet-1.0.7.zip"
+    "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/SubFleet-1.0.7.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/SubFleet-1.0.7.zip"
+  },
+  {
+    "Name": "TribalCall",
+    "InternalName": "TribalCall",
+    "AssemblyVersion": "0.1.0.0",
+    "Author": "HAAAAe1",
+    "Punchline": "选几个蛮族，自动飞过去接日常任务",
+    "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。接完之后交给 Questionable 继续做，本插件不参与任务过程的执行。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。",
+    "Changelog": "0.1.0：首个公开版本。按部族类型（战斗 / 采集 / 生产）自动切套装 → 传送到该地图最近的大水晶 → 坐骑寻路到接取点 → 自动接下当日任务（每族最多 3 个）→ 接完交给 Questionable 开始执行。界面含剩余限额浮窗，左键开合主窗、右键拖动。",
+    "ApplicableVersion": "any",
+    "LoadPriority": 0,
+    "Tags": [
+      "蛮族",
+      "部族",
+      "日常",
+      "beast tribe",
+      "allied society",
+      "daily",
+      "questionable"
+    ],
+    "CategoryTags": [
+      "utility"
+    ],
+    "DalamudApiLevel": 15,
+    "AcceptsFeedback": true,
+    "IsHide": false,
+    "LastUpdate": 1795849034,
+    "DownloadCount": 0,
+    "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.0.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.0.zip"
   }
 ]
