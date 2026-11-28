@@ -1,6 +1,6 @@
 # MyPlugins
 
-个人 Dalamud 第三方插件仓库（FF14 国服 / XIVLauncherCN，API 15）。主仓在 GitHub，Gitee 同步镜像。
+个人 Dalamud 第三方插件仓库（FF14 国服 / XIVLauncherCN，API 15）。主仓在 GitHub，`gitee` 是另一个远端。
 
 ## 添加方法
 
@@ -9,10 +9,11 @@
    ```
    https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/pluginmaster.json
    ```
-   国内网络访问 raw 不通时，用 Gitee 镜像（内容相同，下载链指向 Gitee）：
+   国内网络访问 raw 不通时，可以试 Gitee 另一份：
    ```
    https://gitee.com/camerAAA/MyPlugins/raw/main/pluginmaster.json
    ```
+   注意 Gitee 那份的下载链指向的是 Gitee 自己的 dist，只有推到 `gitee` 远端的版本才包含最新插件。
 3. 点击页面顶部的 **保存**
 4. 打开 **Dalamud 插件管理器**，即可浏览/安装本仓库中的插件
 
