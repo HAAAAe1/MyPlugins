@@ -103,6 +103,9 @@ public sealed class Runner
     /// <summary>上一次把任务交给 Questionable 的时间。</summary>
     private DateTime lastQuestStartAt = DateTime.MinValue;
 
+    /// <summary>上一次查任务列表 / 问 Questionable 在不在跑的时间。每秒一次就够，不必逐帧。</summary>
+    private DateTime questPollAt = DateTime.MinValue;
+
     /// <summary>这一个部族已经接到几个任务。</summary>
     private int acceptedThisTribe;
 
@@ -675,6 +678,7 @@ public sealed class Runner
         this.stageSince = DateTime.UtcNow;
         this.lastHintAt = DateTime.MinValue;
         this.lastQuestStartAt = DateTime.MinValue;
+        this.questPollAt = DateTime.MinValue;
         this.questHanded.Clear();
 
         this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务交给 Questionable，做完再切下一个职业。");
@@ -686,6 +690,12 @@ public sealed class Runner
 
     private void TickQuesting(Tribe tribe)
     {
+        // 查任务列表和问 Questionable 状态都不用逐帧，一秒一次足够
+        if ((DateTime.UtcNow - this.questPollAt).TotalSeconds < 1.0)
+            return;
+
+        this.questPollAt = DateTime.UtcNow;
+
         // 交掉的任务会从任务列表里消失，这是「做完了」最可靠的信号。
         // 窗口、提示、日志都可能骗人，任务列表不会。
         var alive = this.AliveTribeQuests();
