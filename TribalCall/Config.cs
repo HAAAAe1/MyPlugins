@@ -57,6 +57,15 @@ public sealed class Config : IPluginConfiguration
     /// <summary>接完之后直接叫 Questionable 开始做，不用再手动点它的播放键。</summary>
     public bool AutoStartQuestionable { get; set; } = true;
 
+    /// <summary>
+    /// 每个部族接完任务后，先等 Questionable 把这一批做完、交掉，再切职业去下一站。
+    ///
+    /// 这是默认行为：接任务和交任务都要求对应职业，刚接完就换套装，
+    /// 切职业这件事就白做了；而且一趟只接任务不做，任务栏里会越堆越多。
+    /// 关掉就恢复成「一路接完再统一交给 Questionable」。
+    /// </summary>
+    public bool QuestBeforeNext { get; set; } = true;
+
     /// <summary>屏幕上挂一个小的额度浮窗，跟潜水艇那个一样：左键开合、右键拖动。</summary>
     public bool ShowFloatIcon { get; set; } = true;
 

@@ -101,4 +101,23 @@ public sealed class QuestLauncher
             return false;
         }
     }
+
+    /// <summary>
+    /// 让它停下。只在「这一站超时跳过、要切职业传送去下一站」时用——
+    /// 不停它的话，两套逻辑会同时抢移动，人就在原地抖。
+    /// </summary>
+    public bool Stop()
+    {
+        try
+        {
+            this.commands.ProcessCommand("/qst stop");
+            this.log.Information("[TribalCall] 已发 /qst stop");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning(ex, "[TribalCall] 停 Questionable 失败");
+            return false;
+        }
+    }
 }

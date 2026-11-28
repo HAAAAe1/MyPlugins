@@ -263,8 +263,17 @@ public sealed class Ui
         ImGui.SameLine();
         ImGui.TextDisabled(this.quests.Available ? "Questionable ✓" : "Questionable ✗");
 
+        var questFirst = this.config.QuestBeforeNext;
+        if (ImGui.Checkbox("做完当前部族再切下一个职业", ref questFirst))
+        {
+            this.config.QuestBeforeNext = questFirst;
+            this.save();
+        }
+
         ImGui.Spacing();
-        ImGui.TextDisabled("接完之后自动交给 Questionable，任务过程由它负责。");
+        ImGui.TextDisabled(this.config.QuestBeforeNext
+            ? "每个部族：切职业 → 传送 → 接满 → 做完交掉 → 再切下一套职业去下一站。"
+            : "一路只接不做，全部接完再一起交给 Questionable（接完就切下一个职业）。");
     }
 
     /// <summary>

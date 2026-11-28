@@ -29,15 +29,19 @@ public enum Stage
     /// <summary>到点了，正在对话/接任务。</summary>
     AtSpot,
 
+    /// <summary>任务交给 Questionable 了，等这一批做完、交掉。</summary>
+    Questing,
+
     /// <summary>全部跑完。</summary>
     Done,
 }
 
 /// <summary>
-/// 跑腿状态机。只有一件事：把玩家送到每个部族的接取点，并且把任务接下来。
+/// 跑腿状态机。把玩家送到每个部族的接取点、把任务接下来，
+/// 再（默认）等 Questionable 把这一批做完、交掉，才切下一个职业去下一站。
 ///
-/// 刻意不碰任务过程——接了之后谁去做、怎么做，是 Questionable 的事。
-/// 这里多写一行，就是在跟它抢方向盘。
+/// 任务过程本身仍然不碰——接了之后怎么做是 Questionable 的事，
+/// 这里只负责「什么时候可以走了」。
 /// </summary>
 public sealed class Runner
 {
@@ -45,6 +49,9 @@ public sealed class Runner
     private const float TeleportTimeoutSeconds = 120f;
     private const float WalkTimeoutSeconds = 480f;
     private const float InteractTimeoutSeconds = 25f;
+
+    /// <summary>单个任务给 Questionable 的预算。蛮族日常一般 2~5 分钟，25 分钟已经非常宽松。</summary>
+    private const double QuestMinutesPerTask = 25;
 
     private readonly Config config;
     private readonly Travel travel;
@@ -86,6 +93,15 @@ public sealed class Runner
 
     /// <summary>这一轮接到的任务，交给 Questionable 时按顺序点名。</summary>
     private readonly List<uint> acceptedQuestIds = new();
+
+    /// <summary>当前这一站接到的任务，用来等它们全部做完。</summary>
+    private readonly List<uint> tribeQuestIds = new();
+
+    /// <summary>本站已经点名给 Questionable 的任务，避免同一秒反复 start 同一个。</summary>
+    private readonly HashSet<uint> questHanded = new();
+
+    /// <summary>上一次把任务交给 Questionable 的时间。</summary>
+    private DateTime lastQuestStartAt = DateTime.MinValue;
 
     /// <summary>这一个部族已经接到几个任务。</summary>
     private int acceptedThisTribe;
@@ -159,6 +175,13 @@ public sealed class Runner
 
         if (this.config.AutoStartQuestionable && !this.quests.Available)
             this.chat.Print("[蛮族召集] 没检测到 Questionable 的 IPC，接完后会退回 /qst start。");
+
+        if (this.config.QuestBeforeNext)
+        {
+            this.chat.Print(this.quests.Available
+                ? "[蛮族召集] 每一站接完会等任务做完、交掉，再切下一个职业。"
+                : "[蛮族召集] 没检测到 Questionable，做不了任务，会退回「接完就走」。");
+        }
 
         this.chat.Print($"[蛮族召集] 开始，共 {tribes.Count} 个部族。");
         this.BeginTribe();
@@ -254,6 +277,9 @@ public sealed class Runner
                 break;
             case Stage.AtSpot:
                 this.TickAtSpot(tribe);
+                break;
+            case Stage.Questing:
+                this.TickQuesting(tribe);
                 break;
         }
     }
@@ -505,6 +531,11 @@ public sealed class Runner
         this.interactTries = 0;
         this.listTries = 0;
         this.acceptedThisTribe = 0;
+
+        // 每站单独记账：等到这一批全交掉，才算这一站结束
+        this.tribeQuestIds.Clear();
+        this.questHanded.Clear();
+        this.lastQuestStartAt = DateTime.MinValue;
         this.Status = $"在 {tribe.ShortName} 接任务";
     }
 
@@ -520,6 +551,7 @@ public sealed class Runner
         {
             this.acceptedThisTribe += fresh.Count;
             this.acceptedQuestIds.AddRange(fresh);
+            this.tribeQuestIds.AddRange(fresh);
             this.knownQuests = current;
 
             var left = this.allowance.Remaining;
@@ -538,11 +570,11 @@ public sealed class Runner
             return;
         }
 
-        // 一个部族一天就三个，接到三个立刻走，不用再干等那段收尾时间
+        // 一个部族一天就三个，接到三个就收手，去把这一批做掉
         if (this.acceptedThisTribe >= 3)
         {
-            this.chat.Print($"[蛮族召集] {tribe.ShortName} 三个都接了，去下一个。");
-            this.Advance();
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 三个都接了。");
+            this.LeaveTribe(tribe);
             return;
         }
 
@@ -569,14 +601,21 @@ public sealed class Runner
 
         var waited = (DateTime.UtcNow - this.stageSince).TotalSeconds;
 
-        if (waited > InteractTimeoutSeconds)
+        // 已经接到手的，多给一点时间等下一个——当天只剩一两个可接的时候，
+        // 列表刷得慢一点，25 秒会误判成「接完了」。
+        var interactBudget = this.acceptedThisTribe == 0 ? InteractTimeoutSeconds : InteractTimeoutSeconds + 15;
+
+        if (waited > interactBudget)
         {
             if (this.acceptedThisTribe == 0)
+            {
                 this.chat.Print($"[蛮族召集] {tribe.ShortName} 没接到任务（今天可能已经接完了）。");
-            else
-                this.chat.Print($"[蛮族召集] {tribe.ShortName} 一共接了 {this.acceptedThisTribe} 个，去下一个。");
+                this.Advance();
+                return;
+            }
 
-            this.Advance();
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 一共接了 {this.acceptedThisTribe} 个。");
+            this.LeaveTribe(tribe);
             return;
         }
 
@@ -602,6 +641,109 @@ public sealed class Runner
         this.interactTries++;
         this.Interact(npc);
         this.log.Information($"[TribalCall] 交互 {npc.Name}（第 {this.interactTries} 次）");
+    }
+
+    // ── 做完这一批再走 ──────────────────────────────────────
+
+    /// <summary>
+    /// 这一站的任务接完了。默认先把这一批做完、交掉，再切职业去下一站——
+    /// 刚接完就换职业的话，为了接任务才切的那套装备等于白切，
+    /// 而且做任务、交任务同样要穿对应职业。
+    /// </summary>
+    private void LeaveTribe(Tribe tribe)
+    {
+        if (!this.config.QuestBeforeNext || this.tribeQuestIds.Count == 0)
+        {
+            this.Advance();
+            return;
+        }
+
+        if (!this.quests.Available)
+        {
+            this.chat.Print("[蛮族召集] 没检测到 Questionable，没法自动做任务，直接去下一个部族。");
+            this.Advance();
+            return;
+        }
+
+        this.BeginQuesting(tribe);
+    }
+
+    private void BeginQuesting(Tribe tribe)
+    {
+        this.travel.StopPath();
+        this.stage = Stage.Questing;
+        this.stageSince = DateTime.UtcNow;
+        this.lastHintAt = DateTime.MinValue;
+        this.lastQuestStartAt = DateTime.MinValue;
+        this.questHanded.Clear();
+
+        this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务交给 Questionable，做完再切下一个职业。");
+        this.Status = $"{tribe.ShortName}：等 Questionable 做完 {this.tribeQuestIds.Count} 个任务";
+
+        // 先点第一个，Tick 里再兜底重试
+        this.HandOff(this.tribeQuestIds[0]);
+    }
+
+    private void TickQuesting(Tribe tribe)
+    {
+        // 交掉的任务会从任务列表里消失，这是「做完了」最可靠的信号。
+        // 窗口、提示、日志都可能骗人，任务列表不会。
+        var alive = this.AliveTribeQuests();
+
+        if (alive.Count == 0)
+        {
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务都做完了。");
+            this.Advance();
+            return;
+        }
+
+        var waited = (DateTime.UtcNow - this.stageSince).TotalSeconds;
+        var budget = ((this.tribeQuestIds.Count * QuestMinutesPerTask) + 5) * 60;
+
+        if (waited > budget)
+        {
+            this.chat.Print($"[蛮族召集] {tribe.ShortName} 等了 {waited / 60:F0} 分钟还剩 {alive.Count} 个没做完，先跳过这个部族。");
+            this.quests.Stop();
+            this.Advance();
+            return;
+        }
+
+        // Questionable 做完一个会自己停下来：停了就把下一个点名给它，
+        // 不然它就停在那里，看着像「卡住」。
+        if (!this.quests.Running && (DateTime.UtcNow - this.lastQuestStartAt).TotalSeconds > 15)
+        {
+            var next = alive.FirstOrDefault(id => !this.questHanded.Contains(id));
+            if (next == 0)
+                next = alive[0];
+
+            this.HandOff(next);
+        }
+
+        var done = this.tribeQuestIds.Count - alive.Count;
+        this.Status = $"{tribe.ShortName}：任务 {done}/{this.tribeQuestIds.Count} 完成，剩 {alive.Count} 个";
+        this.Hint(
+            $"{tribe.ShortName} 任务 {done}/{this.tribeQuestIds.Count}，"
+            + (this.quests.Running ? "Questionable 正在做" : "等 Questionable 接住")
+            + "…",
+            45);
+    }
+
+    private void HandOff(uint questId)
+    {
+        this.lastQuestStartAt = DateTime.UtcNow;
+        this.questHanded.Add(questId);
+
+        if (this.quests.Start(questId))
+            this.log.Information($"[TribalCall] 已把任务 {questId} 交给 Questionable");
+        else
+            this.log.Warning($"[TribalCall] 任务 {questId} 没能交给 Questionable");
+    }
+
+    /// <summary>这一站接的任务里，现在还挂在身上的那些。</summary>
+    private List<uint> AliveTribeQuests()
+    {
+        var now = SnapshotQuests();
+        return this.tribeQuestIds.Where(now.Contains).ToList();
     }
 
     // ── 工具 ────────────────────────────────────────────────
@@ -693,31 +835,48 @@ public sealed class Runner
             ? $"[蛮族召集] 跑完了，这轮一共接到 {this.acceptedQuestIds.Count} 个任务。"
             : $"[蛮族召集] {note}。{Allowance.ResetText}。");
 
-        // 把手交出去：接完就让它开始，不用再去 Questionable 窗口点播放键
-        if (this.config.AutoStartQuestionable)
-            this.StartQuestionable();
+        // 正常情况下每一站都已经做完才走，这里只兜底剩下的
+        var handed = this.config.AutoStartQuestionable && this.StartQuestionable();
 
         // 回到 Idle 之前留个 Done 状态，UI 上能看出「刚刚跑完」而不是「没启动过」
         this.stage = Stage.Idle;
-        this.Status = note == null ? "全部跑完 · 已交给 Questionable" : $"{note} · 已交给 Questionable";
+        this.Status = (note == null ? "全部跑完" : note) + (handed ? " · 剩下的交给 Questionable" : " · 任务已做完");
     }
 
-    private void StartQuestionable()
+    /// <summary>把身上还没做的任务交给 Questionable。返回是否真的交出去了。</summary>
+    private bool StartQuestionable()
     {
-        if (this.acceptedQuestIds.Count == 0)
+        // 默认是「做完了这一站才来下一站」，走到这里通常身上已经没任务了。
+        // 只有手动关掉那个选项、或者某一站超时跳过，才会剩下没做的。
+        var pending = this.AliveAccepted();
+
+        if (pending.Count == 0)
         {
-            this.chat.Print("[蛮族召集] 这轮没接到任务，没什么可交给 Questionable 的。");
-            return;
+            this.chat.Print(this.acceptedQuestIds.Count > 0
+                ? "[蛮族召集] 这轮接的任务都做完了，没有剩下要给 Questionable 的。"
+                : "[蛮族召集] 这轮没接到任务，没什么可交给 Questionable 的。");
+            return false;
         }
 
         if (this.quests.Running)
             this.log.Information("[TribalCall] Questionable 已经在跑，仍然点名第一个任务");
 
-        // 点第一个，剩下的靠它自己的队列——一口气塞四个进去只会打架
-        if (this.quests.Start(this.acceptedQuestIds[0]))
-            this.chat.Print($"[蛮族召集] 已让 Questionable 开始（共 {this.acceptedQuestIds.Count} 个任务待做）。");
-        else
-            this.chat.Print("[蛮族召集] 叫不动 Questionable，去它窗口手动点开始。");
+        // 点第一个，剩下的靠它自己一轮轮接着做
+        if (this.quests.Start(pending[0]))
+        {
+            this.chat.Print($"[蛮族召集] 已让 Questionable 开始（还剩 {pending.Count} 个任务没做）。");
+            return true;
+        }
+
+        this.chat.Print("[蛮族召集] 叫不动 Questionable，去它窗口手动点开始。");
+        return false;
+    }
+
+    /// <summary>这一轮接的任务里，现在还挂在身上的那些。</summary>
+    private List<uint> AliveAccepted()
+    {
+        var now = SnapshotQuests();
+        return this.acceptedQuestIds.Where(now.Contains).ToList();
     }
 
     private void Fail(string reason)
