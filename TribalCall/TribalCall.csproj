@@ -1,7 +1,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
   <PropertyGroup>
-    <Version>0.1.7</Version>
+    <Version>0.1.8</Version>
     <Author>HAAAAe1</Author>
     <Name>TribalCall</Name>
     <Punchline>选几个蛮族，自动飞过去接日常任务</Punchline>

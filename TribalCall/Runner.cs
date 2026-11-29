@@ -32,6 +32,14 @@ public enum Stage
     /// <summary>任务交给 Questionable 了，等这一批做完、交掉。</summary>
     Questing,
 
+    /// <summary>
+    /// 收工了，但还在盯着 Questionable。
+    ///
+    /// 这玩意儿只要被启动（窗口按钮、别的插件、手滑）就走普通模式，
+    /// 把身上所有任务挨个做一遍。收工之后不管它，用户就会以为是我们干的。
+    /// </summary>
+    Guard,
+
     /// <summary>全部跑完。</summary>
     Done,
 }
@@ -115,6 +123,15 @@ public sealed class Runner
     /// <summary>上一次查任务列表 / 问 Questionable 在不在跑的时间。每秒一次就够，不必逐帧。</summary>
     private DateTime questPollAt = DateTime.MinValue;
 
+    /// <summary>收工后看着 Questionable 的截止时间。</summary>
+    private DateTime guardUntil = DateTime.MinValue;
+
+    /// <summary>上次检查 Questionable 的时间（守门阶段）。</summary>
+    private DateTime guardCheckAt = DateTime.MinValue;
+
+    /// <summary>这一批到底是哪几个任务。守门的时候拿它判断「是不是别的任务」。</summary>
+    private readonly List<uint> guardBatch = new();
+
     /// <summary>这一个部族已经接到几个任务。</summary>
     private int acceptedThisTribe;
 
@@ -145,6 +162,13 @@ public sealed class Runner
     public bool Running => this.stage is not (Stage.Idle or Stage.Done);
 
     public Stage CurrentStage => this.stage;
+
+    /// <summary>收工了但还在看着 Questionable。</summary>
+    public bool GuardActive => this.stage == Stage.Guard;
+
+    /// <summary>守门还剩几分钟。0 = 没在守。</summary>
+    public int GuardMinutesLeft
+        => this.stage != Stage.Guard ? 0 : Math.Max(0, (int)Math.Ceiling((this.guardUntil - DateTime.UtcNow).TotalMinutes));
 
     public string Status { get; private set; } = "空闲";
 
@@ -183,6 +207,8 @@ public sealed class Runner
         this.queue = tribes;
         this.index = 0;
         this.acceptedQuestIds.Clear();
+        this.guardBatch.Clear();
+        this.guardUntil = DateTime.MinValue;
         this.travel.ResetCounters();
 
         if (this.config.AutoStartQuestionable && !this.quests.Available)
@@ -260,6 +286,8 @@ public sealed class Runner
         this.ReleaseQuestionable();
         this.travel.StopPath();
         this.stage = Stage.Idle;
+        this.guardBatch.Clear();
+        this.guardUntil = DateTime.MinValue;
         this.queue.Clear();
         this.index = 0;
         this.Status = "已停止";
@@ -269,6 +297,13 @@ public sealed class Runner
     {
         if (this.stage is Stage.Idle or Stage.Done)
             return;
+
+        // 守门阶段没有「当前部族」了，必须单独走——否则会落到下面 Current == null 的 Finish 里打转
+        if (this.stage == Stage.Guard)
+        {
+            this.TickGuard();
+            return;
+        }
 
         var tribe = this.Current;
         if (tribe == null)
@@ -696,6 +731,13 @@ public sealed class Runner
         this.questHanded.Clear();
         this.pinnedQuest = 0;
 
+        // 记下这一轮交给它的所有任务：收工守门时靠它区分「我们的」和「身上别的老任务」
+        foreach (var id in this.tribeQuestIds)
+        {
+            if (!this.guardBatch.Contains(id))
+                this.guardBatch.Add(id);
+        }
+
         // 待会儿要改 Questionable 的优先级列表，先把用户自己那份存起来
         this.priorityBackup = this.quests.CanPin ? this.quests.ExportPriority() : string.Empty;
 
@@ -928,7 +970,6 @@ public sealed class Runner
     {
         this.ReleaseQuestionable();
 
-        this.stage = Stage.Done;
         this.Status = "全部跑完";
         this.chat.Print(note == null
             ? $"[蛮族召集] 跑完了，这轮一共接到 {this.acceptedQuestIds.Count} 个任务。"
@@ -941,9 +982,80 @@ public sealed class Runner
         if (pending.Count > 0)
             this.chat.Print($"[蛮族召集] 还剩 {pending.Count} 个任务没做（不是这一批没做完，就是被跳过了），要做得自己开 Questionable。");
 
+        // 收工之后如果还有人（或者自己手滑）去点 Questionable 的开始，
+        // 它同样会拿普通模式把身上几年前接的任务全做一遍。
+        // 守一会儿，拦住第一次，并且说清楚是谁启动的。
+        if (this.config.GuardAfterFinish && this.guardBatch.Count > 0 && this.quests.Available)
+        {
+            this.BeginGuard(note);
+            return;
+        }
+
         // 回到 Idle 之前留个 Done 状态，UI 上能看出「刚刚跑完」而不是「没启动过」
         this.stage = Stage.Idle;
         this.Status = note == null ? "全部跑完" : note;
+    }
+
+    /// <summary>
+    /// 收工后守门：这一批都交掉了，Questionable 只要还在跑，
+    /// 就一定是被外部启动去做别的任务了。拦一次，然后收手。
+    /// </summary>
+    private void BeginGuard(string? note)
+    {
+        var minutes = Math.Clamp(this.config.GuardMinutes, 1, 180);
+
+        this.stage = Stage.Guard;
+        this.stageSince = DateTime.UtcNow;
+        this.guardUntil = DateTime.UtcNow.AddMinutes(minutes);
+        this.guardCheckAt = DateTime.MinValue;
+        this.Status = (note == null ? "全部跑完" : note) + $" · 盯着 Questionable（{minutes} 分钟）";
+
+        this.chat.Print(
+            $"[蛮族召集] 这一批做完了。接下来 {minutes} 分钟我盯着 Questionable："
+            + "它只要被启动（不管是谁点的开始），它就会去接做身上别的老任务，我直接按停。"
+            + "要自己接着用它做别的，输入 /tc guard off。");
+    }
+
+    private void TickGuard()
+    {
+        var now = DateTime.UtcNow;
+
+        if (now >= this.guardUntil)
+        {
+            this.EndGuard();
+            return;
+        }
+
+        if ((now - this.guardCheckAt).TotalSeconds < 0.5)
+            return;
+
+        this.guardCheckAt = now;
+
+        var left = (int)Math.Ceiling((this.guardUntil - now).TotalMinutes);
+        this.Status = $"全部跑完 · 盯着 Questionable（剩 {left} 分钟）";
+
+        if (!this.quests.Running)
+            return;
+
+        // 这一批已经全交掉了，它还在跑，只可能是有人点了开始。
+        var doing = this.quests.CurrentQuest;
+        this.quests.Stop();
+
+        var what = doing == 0 ? "身上别的任务" : $"任务 {doing}";
+        this.chat.Print(
+            $"[蛮族召集] Questionable 被启动了，要去做{what}——那不是这一批，已经按停。"
+            + "要自己用它做别的，输入 /tc guard off 再点开始。");
+        this.log.Information($"[TribalCall] 守门拦下一次 Questionable 启动（当前任务 {doing}）");
+
+        this.EndGuard();
+    }
+
+    private void EndGuard()
+    {
+        this.stage = Stage.Idle;
+        this.guardBatch.Clear();
+        this.guardUntil = DateTime.MinValue;
+        this.Status = "全部跑完";
     }
 
     /// <summary>这一轮接的任务里，现在还挂在身上的那些。</summary>

@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.1.7.0",
+    "AssemblyVersion": "0.1.8.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.1.7：修真机上还是不打。三个改动：① 技能 id 改走 GetAdjustedActionId——热键栏存的是基础技能，满级后游戏用的是强化版（机工士 2866→7411 这类），拿基础 id 问状态一律返回不可用；② 不再只读 1 号热键栏，1 号栏前三格是空的就依次看 2-10 号栏（只认 Action 类型，宏/道具/坐骑跳过）；③ 每次按出去、每次按不出去都写日志，按不出去最多 5 秒念一次，能直接看到是哪个技能、什么状态码。",
+    "Changelog": "0.1.8：收工后守门。日志证明 0.1.7 那轮三个任务是一个一个锁着做完的，00:27:33 干净收工并还原了优先级；00:28:20 的「UI 开始」是 Questionable 窗口自己的按钮触发的，不是插件——它一旦被启动就走普通模式，把身上几年前接的任务全做一遍（这次是 4126 皇都受伤的灵魂）。所以现在跑完不直接撒手：接下来 15 分钟内只要 Questionable 在跑，立刻按停并在聊天框说明。拦一次就收手，要自己用它输入 /tc guard off。UI 上加了开关和分钟数。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1795969800,
+    "LastUpdate": 1795971000,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.7.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.7.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.8.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.8.zip"
   }
 ]

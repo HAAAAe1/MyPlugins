@@ -74,6 +74,19 @@ public sealed class Config : IPluginConfiguration
     /// </summary>
     public bool AutoAttack { get; set; } = true;
 
+    /// <summary>
+    /// 跑完之后继续盯一会儿 Questionable。
+    ///
+    /// 它不是我们的插件：只要有人点了它窗口里的「开始」，它就会按普通模式
+    /// 把身上所有能做的任务都做一遍——包括几年前接的主线。收工之后我们本来
+    /// 就不管它了，日志里那次「做完三个又去做皇都受伤的灵魂」就是这么来的。
+    /// 打开这个，收工后一段时间内谁启动它，我们都按停并说一声。
+    /// </summary>
+    public bool GuardAfterFinish { get; set; } = true;
+
+    /// <summary>盯多久（分钟）。想自己接着用 Questionable 就 /tc guard off。</summary>
+    public int GuardMinutes { get; set; } = 15;
+
     /// <summary>屏幕上挂一个小的额度浮窗，跟潜水艇那个一样：左键开合、右键拖动。</summary>
     public bool ShowFloatIcon { get; set; } = true;
 

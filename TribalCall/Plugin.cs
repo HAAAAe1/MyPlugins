@@ -69,7 +69,7 @@ public sealed class Plugin : IDalamudPlugin
 
         this.commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat",
+            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat | guard",
         });
 
         this.commands.AddHandler(AliasName, new CommandInfo(this.OnCommand)
@@ -190,6 +190,28 @@ public sealed class Plugin : IDalamudPlugin
                 this.Save();
                 this.chat.Print($"[蛮族召集] 自动按热键栏 1/2/3：{(this.config.AutoAttack ? "开" : "关")}");
                 break;
+            case "guard":
+                this.config.GuardAfterFinish = !this.config.GuardAfterFinish;
+                this.Save();
+                this.chat.Print(this.config.GuardAfterFinish
+                    ? $"[蛮族召集] 跑完后盯着 Questionable：开（{this.config.GuardMinutes} 分钟，谁启动它都按停）"
+                    : "[蛮族召集] 跑完后盯着 Questionable：关");
+                break;
+            case "guard off":
+                this.config.GuardAfterFinish = false;
+                this.Save();
+
+                // 当场解除，不用等下一轮
+                if (this.runner.GuardActive)
+                    this.runner.Stop();
+
+                this.chat.Print("[蛮族召集] 不盯了。Questionable 现在归你自己管。");
+                break;
+            case "guard on":
+                this.config.GuardAfterFinish = true;
+                this.Save();
+                this.chat.Print($"[蛮族召集] 跑完后盯着 Questionable：开（{this.config.GuardMinutes} 分钟）");
+                break;
             case "attack why":
             case "combat":
                 this.chat.Print($"[蛮族召集] 自动输出：{(this.config.AutoAttack ? "开" : "关")}");
@@ -216,7 +238,7 @@ public sealed class Plugin : IDalamudPlugin
 
                 break;
             default:
-                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack | combat");
+                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack | combat | guard [on|off]");
                 break;
         }
     }

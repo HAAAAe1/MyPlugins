@@ -278,6 +278,28 @@ public sealed class Ui
             ? "每个部族：切职业 → 传送 → 接满 → 做完交掉 → 再切下一套职业去下一站。"
             : "一路只接不做，全部接完再一起交给 Questionable（接完就切下一个职业）。");
 
+        var guard = this.config.GuardAfterFinish;
+        if (ImGui.Checkbox("跑完后盯着 Questionable（它被启动去做别的老任务就按停）", ref guard))
+        {
+            this.config.GuardAfterFinish = guard;
+            this.save();
+        }
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(90f);
+        var guardMin = this.config.GuardMinutes;
+        if (ImGui.DragInt("分钟##guard", ref guardMin, 0.2f, 1, 180))
+        {
+            this.config.GuardMinutes = Math.Clamp(guardMin, 1, 180);
+            this.save();
+        }
+
+        if (this.runner.GuardActive)
+            ImGui.TextColored(new Vector4(0.5f, 0.85f, 0.5f, 1f),
+                $"正在盯着 Questionable，还剩 {this.runner.GuardMinutesLeft} 分钟");
+        else
+            ImGui.TextDisabled("收工后 Questionable 只要被点开始，就会去做身上几年前接的老任务——这个选项替你按停。");
+
         ImGui.Spacing();
         var autoAttack = this.config.AutoAttack;
         if (ImGui.Checkbox("自动按热键栏 1 / 2 / 3（接任务 / 做任务 / 手动打怪都生效）", ref autoAttack))
