@@ -12,24 +12,35 @@ using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 namespace TribalCall;
 
 /// <summary>
-/// 最小输出：只按热键栏第一页的 1 / 2 / 3。
+/// 最小输出：按热键栏前三个格子的 1 / 2 / 3。
 ///
-/// 不做任何循环判断——连击自然由游戏自己管：1 打完 2 才可用，2 打完 3 才可用，
-/// 所以「从 1 试到 3，第一个可用的就按下去」本身就是正确的连击。
+/// 不做循环判断——连击由游戏自己管：1 打完 2 才可用，2 打完 3 才可用，
+/// 所以「从 1 试到 3，第一个可用的按下去」本身就是正确的连击。
 ///
-/// 为什么读热键栏而不是写死技能 ID：不同职业的 123 完全不同，
-/// 而玩家已经把要按的键摆在热键栏上了，读它就是「按 123」这件事本身。
+/// 三个坑，都是实机上踩出来的：
+/// 1. 必须先切目标再问技能状态。反过来的话身上没选目标时全部返回「没有目标」，
+///    永远走不到切目标那一步。
+/// 2. 技能 id 要走 <c>GetAdjustedActionId</c>。热键栏存的是基础技能 id，
+///    等级上去以后游戏会把它换成强化版，拿基础 id 去问状态会一直返回不可用。
+/// 3. 不能只读第 1 条热键栏。有人把技能摆在 2/3/4 号栏，第 1 条栏是空的。
+///    现在 1 到 10 号栏都看，取第一条有可用技能的栏。
 /// </summary>
 public sealed unsafe class Combat
 {
     /// <summary>只打这么近的敌人，太远的交给玩家自己走过去。</summary>
     private const float MaxTargetDistance = 25f;
 
-    /// <summary>读几个格子。默认 3，够连击用。</summary>
+    /// <summary>每条热键栏读前三个格子。</summary>
     private const int SlotCount = 3;
+
+    /// <summary>最多看 10 条标准热键栏。</summary>
+    private const int BarCount = 10;
 
     /// <summary>两次尝试之间隔多久。GCD 由 GetActionStatus 把着，这里只是别每帧都去问。</summary>
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>「有目标但按不出去」这种话最多多久念一次，别把日志刷爆。</summary>
+    private static readonly TimeSpan LogThrottle = TimeSpan.FromSeconds(5);
 
     private readonly IObjectTable objects;
     private readonly ICondition condition;
@@ -37,6 +48,7 @@ public sealed unsafe class Combat
 
     private DateTime nextTryAt = DateTime.MinValue;
     private DateTime lastActionAt = DateTime.MinValue;
+    private DateTime lastComplainAt = DateTime.MinValue;
 
     public Combat(IObjectTable objects, ICondition condition, IPluginLog log)
     {
@@ -102,54 +114,106 @@ public sealed unsafe class Combat
             return;
         }
 
-        // 先把目标切好再问「能不能按」。
-        // 反过来的话，身上没选目标时 GetActionStatus 全是「没有目标」，
-        // 三格全被打回、于是永远走不到切目标那一步——表现就是站怪面前一动不动。
+        // 先把目标切好再问「能不能按」——
+        // 身上没选目标时 GetActionStatus 全是「没有目标」，三格全被打回，
+        // 于是就永远走不到切目标那一步，表现就是站怪面前一动不动。
         this.Face(target);
 
-        var slots = hotbars[0].Slots;
-        var reason = new StringBuilder();
-        var pressed = false;
+        var diag = new StringBuilder();
+        var anyActionSlot = false;
+
+        // 第一轮只看 1 号栏——正常情况下技能就在这儿，别去翻别的栏乱按。
+        var pressed = this.TryBar(actions, hotbars, 0, target, now, diag, out var firstBarHasAction);
+        anyActionSlot = firstBarHasAction;
+
+        // 1 号栏前三个格子全是空的/宏/道具：说明这人的技能摆在别的栏上，
+        // 那就一条条找过去，用第一条真有技能的栏。
+        if (!pressed && !firstBarHasAction)
+        {
+            for (var b = 1; b < BarCount && b < hotbars.Length && !pressed; b++)
+            {
+                var barDiag = new StringBuilder();
+                pressed = this.TryBar(actions, hotbars, b, target, now, barDiag, out var hasAction);
+                anyActionSlot |= hasAction;
+
+                if (hasAction)
+                    diag.Append($"栏{b + 1} {barDiag}");
+            }
+        }
+
+        if (pressed)
+            return;
+
+        // 到这里说明一格都没按出去。记清楚原因，别让用户对着「不打」猜。
+        this.LastSkip = !anyActionSlot
+            ? $"目标 {target.Name}，但热键栏前 3 格没有技能（全是空/宏/道具）"
+            : $"目标 {target.Name}，按不了：{diag}";
+
+        if ((now - this.lastComplainAt) > LogThrottle)
+        {
+            this.lastComplainAt = now;
+            this.log.Warning($"[TribalCall] 没按出去：{this.LastSkip}");
+        }
+    }
+
+    /// <summary>试一条热键栏的前三个格子。按出去了返回 true。</summary>
+    private bool TryBar(
+        ActionManager* actions,
+        Span<RaptureHotbarModule.Hotbar> hotbars,
+        int barIndex,
+        IBattleNpc target,
+        DateTime now,
+        StringBuilder diag,
+        out bool hasActionSlot)
+    {
+        hasActionSlot = false;
+
+        var slots = hotbars[barIndex].Slots;
 
         for (var i = 0; i < SlotCount && i < slots.Length; i++)
         {
             var slot = slots[i];
 
-            // 空格子、宏、道具都跳过：宏没法从这儿判断它做什么，按错了更麻烦。
+            // 空格子、宏、道具、坐骑都跳过：宏没法从这儿判断它做什么，按错了更麻烦。
             // 1 是 HotbarSlotType.Action（这个枚举在 ClientStructs 里没有命名空间，
             // 直接写枚举名会找不到类型，所以按值比较）。
             if (slot.CommandId == 0 || (byte)slot.CommandType != 1)
-            {
-                reason.Append($"{i + 1}:[{(slot.CommandId == 0 ? "空" : $"类型{(byte)slot.CommandType}")}] ");
                 continue;
-            }
 
-            var id = slot.CommandId;
+            hasActionSlot = true;
+
+            // 热键栏里存的是基础技能 id，等级上去以后游戏会换成强化版。
+            // 直接拿基础 id 去问状态，会一直返回「不可用」。
+            var id = actions->GetAdjustedActionId(slot.CommandId);
+            if (id == 0)
+                id = slot.CommandId;
 
             // 0 = 现在就能按。冷却中、连击没接上、距离不够、资源不足都会返回非 0，
             // 所以这一句同时把 GCD 和连击窗口一起管住了。
             var status = actions->GetActionStatus(ActionType.Action, id, target.GameObjectId);
             if (status != 0)
             {
-                reason.Append($"{i + 1}:{id} 状态{status} ");
+                diag.Append($"{i + 1}:{id} 状态{status} ");
                 continue;
             }
 
             if (!actions->UseAction(ActionType.Action, id, target.GameObjectId))
             {
-                reason.Append($"{i + 1}:{id} 按下被拒 ");
+                diag.Append($"{i + 1}:{id} 按下被拒 ");
                 continue;
             }
 
             this.lastActionAt = now;
-            this.LastAction = $"热键栏 {i + 1}（技能 {id}）→ {target.Name}";
+            this.LastAction = $"栏{barIndex + 1} 格{i + 1}（技能 {id}）→ {target.Name}";
             this.LastSkip = "刚刚按出去了";
-            pressed = true;
-            break;
+
+            var player = this.objects.LocalPlayer;
+            var distance = player == null ? -1f : Vector3.Distance(target.Position, player.Position);
+            this.log.Information($"[TribalCall] 按出 栏{barIndex + 1} 格{i + 1} 技能 {id} → {target.Name}（{distance:F1} 米）");
+            return true;
         }
 
-        if (!pressed)
-            this.LastSkip = $"目标 {target.Name}，但 1-3 都按不了：{reason}";
+        return false;
     }
 
     /// <summary>过场、对话、制作、采集、死亡这些时候一律不按，免得把手动操作搅乱。</summary>
@@ -235,7 +299,7 @@ public sealed unsafe class Combat
 
     /// <summary>
     /// 是不是该打的：活的、可选中、不是自己的召唤物。
-    /// 这里不再卡 BattleNpcKind == Combatant —— 蛮族任务的怪有些挂的是别的子类型，
+    /// 这里不卡 BattleNpcKind == Combatant —— 蛮族任务的怪有些挂的是别的子类型，
     /// 卡太死就会出现「明明站在怪面前却找不到目标」。
     /// </summary>
     private bool IsHostile(IBattleNpc npc, Vector3 playerPosition, ulong playerId)
@@ -267,7 +331,6 @@ public sealed unsafe class Combat
         if (system->Target != targetPtr)
             system->Target = targetPtr;
 
-        // 软目标也一起设上，有些技能判定吃这个
         if (system->SoftTarget != targetPtr)
             system->SoftTarget = targetPtr;
     }
@@ -311,31 +374,41 @@ public sealed unsafe class Combat
             return lines;
         }
 
-        var slots = module->StandardHotbars[0].Slots;
-        var sb = new StringBuilder("热键栏1 1-3：");
+        var hotbars = module->StandardHotbars;
 
-        for (var i = 0; i < SlotCount && i < slots.Length; i++)
+        for (var b = 0; b < BarCount && b < hotbars.Length; b++)
         {
-            var slot = slots[i];
-            if (slot.CommandId == 0)
+            var slots = hotbars[b].Slots;
+            var sb = new StringBuilder($"栏{b + 1}：");
+            var has = false;
+
+            for (var i = 0; i < SlotCount && i < slots.Length; i++)
             {
-                sb.Append($"{i + 1}[空] ");
-                continue;
+                var slot = slots[i];
+                if (slot.CommandId == 0)
+                {
+                    sb.Append($"{i + 1}[空] ");
+                    continue;
+                }
+
+                if ((byte)slot.CommandType != 1)
+                {
+                    sb.Append($"{i + 1}[类型{(byte)slot.CommandType} #{slot.CommandId}] ");
+                    continue;
+                }
+
+                has = true;
+                var adjusted = actions->GetAdjustedActionId(slot.CommandId);
+                var status = target == null
+                    ? uint.MaxValue
+                    : actions->GetActionStatus(ActionType.Action, adjusted, target.GameObjectId);
+                sb.Append($"{i + 1}[{slot.CommandId}→{adjusted} 状态{(status == uint.MaxValue ? -1 : (int)status)}] ");
             }
 
-            if ((byte)slot.CommandType != 1)
-            {
-                sb.Append($"{i + 1}[类型{(byte)slot.CommandType} #{slot.CommandId}] ");
-                continue;
-            }
-
-            var status = target == null
-                ? uint.MaxValue
-                : actions->GetActionStatus(ActionType.Action, slot.CommandId, target.GameObjectId);
-            sb.Append($"{i + 1}[技能 {slot.CommandId} 状态 {(status == uint.MaxValue ? -1 : (int)status)}] ");
+            if (has || b < 2)
+                lines.Add(sb.ToString());
         }
 
-        lines.Add(sb.ToString());
         return lines;
 
         string Flag(ConditionFlag flag) => this.condition[flag] ? "✓" : "·";

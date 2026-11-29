@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.1.6.0",
+    "AssemblyVersion": "0.1.7.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.1.6：根治「做完三个还去做以前接的任务」。查日志发现 Questionable 的 StartSingleQuest 对已接在身上的任务是空转的：SingleQuestA→B→手动，三条日志在同一毫秒，一步都没做；所以之前实际跑的是普通模式（自动），它会把身上所有任务都做掉。现在改成普通模式 + 优先级列表只留当前一个任务（Questionable 取任务时优先级优先），做一个锁一个、做完立刻停再锁下一个，0.2 秒轮询；发现它跑偏去别的任务就当场掐掉。动过的优先级列表在跑完/停止/卸载时原样还原。",
+    "Changelog": "0.1.7：修真机上还是不打。三个改动：① 技能 id 改走 GetAdjustedActionId——热键栏存的是基础技能，满级后游戏用的是强化版（机工士 2866→7411 这类），拿基础 id 问状态一律返回不可用；② 不再只读 1 号热键栏，1 号栏前三格是空的就依次看 2-10 号栏（只认 Action 类型，宏/道具/坐骑跳过）；③ 每次按出去、每次按不出去都写日志，按不出去最多 5 秒念一次，能直接看到是哪个技能、什么状态码。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1795968600,
+    "LastUpdate": 1795969800,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.6.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.6.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.7.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.7.zip"
   }
 ]
