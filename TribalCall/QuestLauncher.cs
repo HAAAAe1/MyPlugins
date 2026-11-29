@@ -10,21 +10,33 @@ namespace TribalCall;
 /// <summary>
 /// 接完任务之后，把方向盘交给 Questionable。
 ///
-/// 只用 <c>Questionable.StartSingleQuest</c>：它做完这一个就停，
-/// 不会自己顺着往下接以前接过的别的任务——那正是「做完蛮族还在乱做」的根源。
+/// 这里踩过两个坑，都跟 Questionable 的模式有关：
 ///
-/// 参数是 <c>string</c> 不是 <c>uint</c>。Questionable 这边的签名是
-/// <c>Func&lt;string, bool&gt;</c>，字符串走 <c>ElementId.FromString</c>，
-/// 纯数字就是普通任务 ID（<c>QuestId.ToString()</c> 出来的就是十进制数字）。
-/// 以前按 &lt;uint&gt; 订阅，签名对不上，IPC 一直是空的，
-/// 每次都静默退到了不带参数的 <c>/qst start</c>——那个会让它自己挑任务做。
+/// 1. <c>StartSingleQuest</c> 对「已经接在身上的任务」根本不管用。
+///    它的实现是 SetNextQuest + AutomationType=SingleQuestA，
+///    而 SingleQuestA→SingleQuestB 的切换只在「Questionable 自己把这个任务接下来」时才会发生。
+///    任务已经在任务栏里，这一步被跳过，它 1 毫秒内就判定「单任务完成」→ 退回 Manual，
+///    然后一动不动。日志里就是 SingleQuestA → SingleQuestB → Manual 三条同一毫秒。
+///
+/// 2. 于是只能退到 Automatic 模式，而 Automatic 会把身上所有能做的任务都做掉——
+///    包括以前接过的别的任务。用户要的是「只做刚接的这三个」。
+///
+/// 现在的做法：Automatic + **优先级列表只留一个任务**。
+/// Questionable 取任务时优先看优先级列表（GetNextStep 里那段 LINQ 会覆盖当前任务），
+/// 列表里只有我们要的任务，它就只能做这一个。做完一个换下一个，
+/// 全部做完就 Stop 并把用户原来的优先级列表原样还回去。
 /// </summary>
 public sealed class QuestLauncher
 {
+    private readonly ICallGateSubscriber<string, bool>? startQuest;
     private readonly ICallGateSubscriber<string, bool>? startSingle;
     private readonly ICallGateSubscriber<string, bool>? stop;
     private readonly ICallGateSubscriber<bool>? isRunning;
     private readonly ICallGateSubscriber<string>? currentQuestId;
+    private readonly ICallGateSubscriber<string>? exportPriority;
+    private readonly ICallGateSubscriber<string, bool>? importPriority;
+    private readonly ICallGateSubscriber<bool>? clearPriority;
+    private readonly ICallGateSubscriber<string, bool>? addPriority;
     private readonly ICommandManager commands;
     private readonly IPluginLog log;
 
@@ -33,18 +45,31 @@ public sealed class QuestLauncher
         this.commands = commands;
         this.log = log;
 
+        this.startQuest = pluginInterface.GetIpcSubscriber<string, bool>("Questionable.StartQuest");
         this.startSingle = pluginInterface.GetIpcSubscriber<string, bool>("Questionable.StartSingleQuest");
         this.stop = pluginInterface.GetIpcSubscriber<string, bool>("Questionable.Stop");
         this.isRunning = pluginInterface.GetIpcSubscriber<bool>("Questionable.IsRunning");
         this.currentQuestId = pluginInterface.GetIpcSubscriber<string>("Questionable.GetCurrentQuestId");
+
+        this.exportPriority = pluginInterface.GetIpcSubscriber<string>("Questionable.ExportQuestPriority");
+        this.importPriority = pluginInterface.GetIpcSubscriber<string, bool>("Questionable.ImportQuestPriority");
+        this.clearPriority = pluginInterface.GetIpcSubscriber<bool>("Questionable.ClearQuestPriority");
+        this.addPriority = pluginInterface.GetIpcSubscriber<string, bool>("Questionable.AddQuestPriority");
     }
 
-    /// <summary>
-    /// Questionable 在不在。优先看「只做一个」的接口，
-    /// 老版本没有它也可以靠 /qst next + /qst start 走命令行，所以 IsRunning 能通也算在。
-    /// </summary>
+    /// <summary>Questionable 在不在。</summary>
     public bool Available
-        => this.startSingle is { HasFunction: true } || this.isRunning is { HasFunction: true };
+        => this.startQuest is { HasFunction: true }
+           || this.startSingle is { HasFunction: true }
+           || this.isRunning is { HasFunction: true };
+
+    /// <summary>能不能锁死「只做一个」——需要优先级列表那一组接口。</summary>
+    public bool CanPin
+        => this.exportPriority is { HasFunction: true }
+           && this.importPriority is { HasFunction: true }
+           && this.clearPriority is { HasFunction: true }
+           && this.addPriority is { HasFunction: true }
+           && this.startQuest is { HasFunction: true };
 
     /// <summary>Questionable 是不是已经在跑了。</summary>
     public bool Running
@@ -82,8 +107,94 @@ public sealed class QuestLauncher
         }
     }
 
-    /// <summary>只做这一个，做完停下。返回是否真的交过去了。</summary>
-    public bool Start(uint questId)
+    /// <summary>
+    /// 把用户的优先级列表导出来，改动前先存一份，跑完还回去。
+    /// 导不出来就返回空串，之后不会去动它。
+    /// </summary>
+    public string ExportPriority()
+    {
+        try
+        {
+            return this.exportPriority is { HasFunction: true } ipc ? ipc.InvokeFunc() ?? string.Empty : string.Empty;
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug(ex, "[TribalCall] 导出 Questionable 优先级失败");
+            return string.Empty;
+        }
+    }
+
+    /// <summary>把用户的优先级列表还回去。</summary>
+    public void RestorePriority(string backup)
+    {
+        if (string.IsNullOrWhiteSpace(backup))
+            return;
+
+        this.ClearPriority();
+
+        try
+        {
+            if (this.importPriority is { HasFunction: true } ipc)
+                ipc.InvokeFunc(backup);
+        }
+        catch (Exception ex)
+        {
+            this.log.Warning(ex, "[TribalCall] 还原 Questionable 优先级失败");
+        }
+    }
+
+    public void ClearPriority()
+    {
+        try
+        {
+            if (this.clearPriority is { HasFunction: true } ipc)
+                ipc.InvokeFunc();
+        }
+        catch (Exception ex)
+        {
+            this.log.Debug(ex, "[TribalCall] 清空 Questionable 优先级失败");
+        }
+    }
+
+    /// <summary>
+    /// 只做这一个任务：清空优先级 → 只放它 → 用普通模式启动。
+    /// 返回是否真的发出去了。
+    /// </summary>
+    public bool Pin(uint questId)
+    {
+        if (questId == 0)
+            return false;
+
+        var text = questId.ToString(CultureInfo.InvariantCulture);
+
+        if (this.CanPin)
+        {
+            try
+            {
+                this.ClearPriority();
+
+                var added = this.addPriority is { HasFunction: true } add && add.InvokeFunc(text);
+                var started = this.startQuest is { HasFunction: true } start && start.InvokeFunc(text);
+
+                if (started)
+                {
+                    this.log.Information($"[TribalCall] 锁定任务 {text}（优先级只留它）+ 启动（added={added}）");
+                    return true;
+                }
+
+                this.log.Warning($"[TribalCall] 锁定任务 {text} 但启动没成功，退回单任务接口");
+            }
+            catch (Exception ex)
+            {
+                this.log.Warning(ex, "[TribalCall] 锁定任务失败，退回单任务接口");
+            }
+        }
+
+        return this.StartSingle(questId);
+    }
+
+    /// <summary>只做这一个，做完停下（Questionable 自己接的任务才有效，留着兜底）。</summary>
+    public bool StartSingle(uint questId)
     {
         if (questId == 0)
             return false;

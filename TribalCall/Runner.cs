@@ -100,8 +100,17 @@ public sealed class Runner
     /// <summary>本站已经点名给 Questionable 的任务，避免同一秒反复 start 同一个。</summary>
     private readonly HashSet<uint> questHanded = new();
 
+    /// <summary>当前锁给 Questionable 的那一个任务。0 = 还没锁。</summary>
+    private uint pinnedQuest;
+
+    /// <summary>动优先级列表之前备份的用户原列表，跑完要原样还回去。</summary>
+    private string priorityBackup = string.Empty;
+
     /// <summary>上一次把任务交给 Questionable 的时间。</summary>
     private DateTime lastQuestStartAt = DateTime.MinValue;
+
+    /// <summary>上一次叫 Questionable 停下的时间。刚停过就别连着停，免得两边打架。</summary>
+    private DateTime lastQuestStopAt = DateTime.MinValue;
 
     /// <summary>上一次查任务列表 / 问 Questionable 在不在跑的时间。每秒一次就够，不必逐帧。</summary>
     private DateTime questPollAt = DateTime.MinValue;
@@ -182,8 +191,11 @@ public sealed class Runner
         if (this.config.QuestBeforeNext)
         {
             this.chat.Print(this.quests.Available
-                ? "[蛮族召集] 每一站接完会等任务做完、交掉，再切下一个职业。"
+                ? "[蛮族召集] 每一站接完会一个一个做完、交掉，再切下一个职业。"
                 : "[蛮族召集] 没检测到 Questionable，做不了任务，会退回「接完就走」。");
+
+            if (this.quests.Available && !this.quests.CanPin)
+                this.chat.Print("[蛮族召集] Questionable 版本偏老，没有优先级接口，只能用单任务模式（对已接的任务可能不动）。建议更新。");
         }
 
         this.chat.Print($"[蛮族召集] 开始，共 {tribes.Count} 个部族。");
@@ -245,6 +257,7 @@ public sealed class Runner
 
     public void Stop()
     {
+        this.ReleaseQuestionable();
         this.travel.StopPath();
         this.stage = Stage.Idle;
         this.queue.Clear();
@@ -678,20 +691,75 @@ public sealed class Runner
         this.stageSince = DateTime.UtcNow;
         this.lastHintAt = DateTime.MinValue;
         this.lastQuestStartAt = DateTime.MinValue;
+        this.lastQuestStopAt = DateTime.MinValue;
         this.questPollAt = DateTime.MinValue;
         this.questHanded.Clear();
+        this.pinnedQuest = 0;
 
-        this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务交给 Questionable，做完再切下一个职业。");
+        // 待会儿要改 Questionable 的优先级列表，先把用户自己那份存起来
+        this.priorityBackup = this.quests.CanPin ? this.quests.ExportPriority() : string.Empty;
+
+        this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务交给 Questionable，一个一个做，做完再切下一个职业。");
         this.Status = $"{tribe.ShortName}：等 Questionable 做完 {this.tribeQuestIds.Count} 个任务";
 
-        // 先点第一个，Tick 里再兜底重试
-        this.HandOff(this.tribeQuestIds[0]);
+        // 先锁第一个，Tick 里再兜底
+        this.pinnedQuest = this.tribeQuestIds[0];
+        this.PinQuest(this.pinnedQuest);
+    }
+
+    /// <summary>
+    /// 把一个任务锁成「唯一目标」再启动。
+    ///
+    /// 不能用 Questionable 的「单任务」接口：任务已经在任务栏里的时候，
+    /// 它 1 毫秒就判定完成并退回手动模式，一步都不做（日志里能直接看到）。
+    /// 所以走普通模式 + 优先级列表只留这一个任务——它取任务时优先级优先，
+    /// 于是只能做这一个，不会顺手去翻以前接过的别的任务。
+    /// </summary>
+    private void PinQuest(uint questId)
+    {
+        this.lastQuestStartAt = DateTime.UtcNow;
+        this.questHanded.Add(questId);
+
+        if (this.quests.Pin(questId))
+            this.log.Information($"[TribalCall] 已把任务 {questId} 锁给 Questionable");
+        else
+            this.log.Warning($"[TribalCall] 任务 {questId} 锁不住（Questionable 没接住）");
+    }
+
+    private void StopQuestionable()
+    {
+        this.lastQuestStopAt = DateTime.UtcNow;
+        this.quests.Stop();
+    }
+
+    /// <summary>
+    /// 收工：停下 Questionable，把用户的优先级列表原样还回去。
+    /// 不还的话，用户自己的优先级列表会被我们改成「只剩一个蛮族任务」。
+    /// </summary>
+    private void ReleaseQuestionable()
+    {
+        // 这一站根本没交给它，就别去碰它——用户可能自己正开着 Questionable 在做别的
+        if (this.pinnedQuest == 0 && string.IsNullOrEmpty(this.priorityBackup))
+            return;
+
+        this.StopQuestionable();
+        this.pinnedQuest = 0;
+        this.questHanded.Clear();
+
+        if (!string.IsNullOrEmpty(this.priorityBackup))
+        {
+            this.quests.RestorePriority(this.priorityBackup);
+            this.log.Information("[TribalCall] 已还原 Questionable 的优先级列表");
+        }
+
+        this.priorityBackup = string.Empty;
     }
 
     private void TickQuesting(Tribe tribe)
     {
-        // 查任务列表和问 Questionable 状态都不用逐帧，一秒一次足够
-        if ((DateTime.UtcNow - this.questPollAt).TotalSeconds < 1.0)
+        // 0.2 秒一次：做完一个任务后 Questionable 会立刻挑下一个，
+        // 一秒一次的话它已经能跑出去好几步了。
+        if ((DateTime.UtcNow - this.questPollAt).TotalSeconds < 0.2)
             return;
 
         this.questPollAt = DateTime.UtcNow;
@@ -702,23 +770,47 @@ public sealed class Runner
 
         if (alive.Count == 0)
         {
-            // 用的是「只做一个」的接口，正常情况下它自己就停了；
-            // 这里再按一次是因为老版本退回命令行时不一定停得干净。
-            this.quests.Stop();
-
             this.chat.Print($"[蛮族召集] {tribe.ShortName} 的 {this.tribeQuestIds.Count} 个任务都做完了。");
+            this.ReleaseQuestionable();
             this.Advance();
             return;
         }
 
-        // 它要是顺着往下接了别的任务（以前接过的），立刻掐掉——
-        // 这一轮只做我们刚接的这批。
-        var doing = this.quests.CurrentQuest;
-        if (doing != 0 && !this.tribeQuestIds.Contains(doing))
+        // 锁着的那个交掉了：立刻停，别让它自己挑下一个
+        if (this.pinnedQuest != 0 && !alive.Contains(this.pinnedQuest))
         {
-            this.log.Information($"[TribalCall] Questionable 跑去做别的任务 {doing}，让它停下");
-            this.quests.Stop();
-            this.Hint($"Questionable 去做别的任务了（{doing}），已经让它停在这一批。", 30);
+            this.log.Information($"[TribalCall] 任务 {this.pinnedQuest} 已交，停下换下一个");
+            this.StopQuestionable();
+            this.pinnedQuest = 0;
+        }
+
+        // 还没锁，或者上一个已经收掉：锁下一个还挂着的
+        if (this.pinnedQuest == 0)
+        {
+            this.pinnedQuest = alive[0];
+            this.PinQuest(this.pinnedQuest);
+        }
+
+        // 它跑去做别的任务了（以前接过的）：立刻掐掉。
+        // 这是这次要根治的那个问题——优先级列表有时候会被它自己的优先级操作顶掉，
+        // 所以这里再加一道硬拦。
+        var doing = this.quests.CurrentQuest;
+        if (doing != 0 && doing != this.pinnedQuest
+            && (DateTime.UtcNow - this.lastQuestStopAt).TotalSeconds > 1.0)
+        {
+            this.log.Information($"[TribalCall] Questionable 在做 {doing}，不是锁定的 {this.pinnedQuest}，掐掉");
+            this.StopQuestionable();
+            this.Hint($"Questionable 跑去做别的任务了（{doing}），已掐掉，回到 {this.pinnedQuest}。", 15);
+            return;
+        }
+
+        // 停着不动（被我们停过、或者自己退出手动模式）：过几秒重新拉起来
+        if (!this.quests.Running
+            && this.pinnedQuest != 0
+            && (DateTime.UtcNow - this.lastQuestStartAt).TotalSeconds > 5
+            && (DateTime.UtcNow - this.lastQuestStopAt).TotalSeconds > 2)
+        {
+            this.PinQuest(this.pinnedQuest);
         }
 
         var waited = (DateTime.UtcNow - this.stageSince).TotalSeconds;
@@ -727,40 +819,18 @@ public sealed class Runner
         if (waited > budget)
         {
             this.chat.Print($"[蛮族召集] {tribe.ShortName} 等了 {waited / 60:F0} 分钟还剩 {alive.Count} 个没做完，先跳过这个部族。");
-            this.quests.Stop();
+            this.ReleaseQuestionable();
             this.Advance();
             return;
         }
 
-        // Questionable 做完一个会自己停下来：停了就把下一个点名给它，
-        // 不然它就停在那里，看着像「卡住」。
-        if (!this.quests.Running && (DateTime.UtcNow - this.lastQuestStartAt).TotalSeconds > 15)
-        {
-            var next = alive.FirstOrDefault(id => !this.questHanded.Contains(id));
-            if (next == 0)
-                next = alive[0];
-
-            this.HandOff(next);
-        }
-
         var done = this.tribeQuestIds.Count - alive.Count;
-        this.Status = $"{tribe.ShortName}：任务 {done}/{this.tribeQuestIds.Count} 完成，剩 {alive.Count} 个";
+        this.Status = $"{tribe.ShortName}：任务 {done}/{this.tribeQuestIds.Count} 完成，正在做 {this.pinnedQuest}";
         this.Hint(
             $"{tribe.ShortName} 任务 {done}/{this.tribeQuestIds.Count}，"
-            + (this.quests.Running ? "Questionable 正在做" : "等 Questionable 接住")
+            + (this.quests.Running ? $"正在做 {this.pinnedQuest}" : "等 Questionable 接住")
             + "…",
             45);
-    }
-
-    private void HandOff(uint questId)
-    {
-        this.lastQuestStartAt = DateTime.UtcNow;
-        this.questHanded.Add(questId);
-
-        if (this.quests.Start(questId))
-            this.log.Information($"[TribalCall] 已把任务 {questId} 交给 Questionable");
-        else
-            this.log.Warning($"[TribalCall] 任务 {questId} 没能交给 Questionable");
     }
 
     /// <summary>这一站接的任务里，现在还挂在身上的那些。</summary>
@@ -836,6 +906,9 @@ public sealed class Runner
 
     private void Advance()
     {
+        // 离开这一站之前一定把 Questionable 收掉、优先级列表还回去，
+        // 否则它会跟着我们去下一张图继续做别的任务。
+        this.ReleaseQuestionable();
         this.travel.StopPath();
         this.index++;
         this.stageSince = DateTime.UtcNow;
@@ -853,47 +926,24 @@ public sealed class Runner
 
     private void Finish(string? note = null)
     {
+        this.ReleaseQuestionable();
+
         this.stage = Stage.Done;
         this.Status = "全部跑完";
         this.chat.Print(note == null
             ? $"[蛮族召集] 跑完了，这轮一共接到 {this.acceptedQuestIds.Count} 个任务。"
             : $"[蛮族召集] {note}。{Allowance.ResetText}。");
 
-        // 正常情况下每一站都已经做完才走，这里只兜底剩下的
-        var handed = this.config.AutoStartQuestionable && this.StartQuestionable();
+        // 正常情况下每一站都是做完才走，只有用户关掉「做完再切」或某一站超时，
+        // 身上才会剩下没做的。这里不再替用户启动 Questionable——
+        // 一启动它就是普通模式，会把以前接过的任务全做一遍，那是另一个坑。
+        var pending = this.AliveAccepted();
+        if (pending.Count > 0)
+            this.chat.Print($"[蛮族召集] 还剩 {pending.Count} 个任务没做（不是这一批没做完，就是被跳过了），要做得自己开 Questionable。");
 
         // 回到 Idle 之前留个 Done 状态，UI 上能看出「刚刚跑完」而不是「没启动过」
         this.stage = Stage.Idle;
-        this.Status = (note == null ? "全部跑完" : note) + (handed ? " · 剩下的交给 Questionable" : " · 任务已做完");
-    }
-
-    /// <summary>把身上还没做的任务交给 Questionable。返回是否真的交出去了。</summary>
-    private bool StartQuestionable()
-    {
-        // 默认是「做完了这一站才来下一站」，走到这里通常身上已经没任务了。
-        // 只有手动关掉那个选项、或者某一站超时跳过，才会剩下没做的。
-        var pending = this.AliveAccepted();
-
-        if (pending.Count == 0)
-        {
-            this.chat.Print(this.acceptedQuestIds.Count > 0
-                ? "[蛮族召集] 这轮接的任务都做完了，没有剩下要给 Questionable 的。"
-                : "[蛮族召集] 这轮没接到任务，没什么可交给 Questionable 的。");
-            return false;
-        }
-
-        if (this.quests.Running)
-            this.log.Information("[TribalCall] Questionable 已经在跑，仍然点名第一个任务");
-
-        // 点第一个，剩下的靠它自己一轮轮接着做
-        if (this.quests.Start(pending[0]))
-        {
-            this.chat.Print($"[蛮族召集] 已让 Questionable 开始（还剩 {pending.Count} 个任务没做）。");
-            return true;
-        }
-
-        this.chat.Print("[蛮族召集] 叫不动 Questionable，去它窗口手动点开始。");
-        return false;
+        this.Status = note == null ? "全部跑完" : note;
     }
 
     /// <summary>这一轮接的任务里，现在还挂在身上的那些。</summary>

@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.1.5.0",
+    "AssemblyVersion": "0.1.6.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.1.5：修「站在怪面前不按」。三个改动：① 先把目标切好再问技能能不能按（原来是反的，身上没选目标时三格全被判「没有目标」，于是永远走不到切目标那一步）；② 不再只在「等 Questionable」阶段打——接任务、事件战斗、跑图被追、手动做任务都生效，只有传送/换装/准备三秒内不碰；③ 去掉了对事件标记和 BattleNpc 子类型的死卡，这两种把蛮族任务的怪挡在外面过。新增 /tc combat 排查：直接列出阶段、条件标记、目标、热键栏 1-3 的格子和每个技能的状态码。",
+    "Changelog": "0.1.6：根治「做完三个还去做以前接的任务」。查日志发现 Questionable 的 StartSingleQuest 对已接在身上的任务是空转的：SingleQuestA→B→手动，三条日志在同一毫秒，一步都没做；所以之前实际跑的是普通模式（自动），它会把身上所有任务都做掉。现在改成普通模式 + 优先级列表只留当前一个任务（Questionable 取任务时优先级优先），做一个锁一个、做完立刻停再锁下一个，0.2 秒轮询；发现它跑偏去别的任务就当场掐掉。动过的优先级列表在跑完/停止/卸载时原样还原。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1795968000,
+    "LastUpdate": 1795968600,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.5.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.5.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.6.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.6.zip"
   }
 ]
