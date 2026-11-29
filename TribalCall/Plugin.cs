@@ -19,6 +19,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ICommandManager commands;
     private readonly IFramework framework;
     private readonly IChatGui chat;
+    private readonly ICondition condition;
     private readonly IPluginLog log;
 
     private readonly Config config;
@@ -47,6 +48,7 @@ public sealed class Plugin : IDalamudPlugin
         this.commands = commands;
         this.framework = framework;
         this.chat = chat;
+        this.condition = condition;
         this.log = log;
 
         Addons.Initialize(gui, log);
@@ -67,7 +69,7 @@ public sealed class Plugin : IDalamudPlugin
 
         this.commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack",
+            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat",
         });
 
         this.commands.AddHandler(AliasName, new CommandInfo(this.OnCommand)
@@ -111,9 +113,11 @@ public sealed class Plugin : IDalamudPlugin
         {
             this.runner.Tick();
 
-            // 只在「等 Questionable 做任务」的阶段按 123：
-            // 走路、传送、接任务的时候插手，会和它抢同一个方向盘。
-            this.combat.Tick(this.config, this.runner.CurrentStage == Stage.Questing);
+            // 只有传送、换装、准备这几个阶段不碰技能——那几秒插手只会添乱。
+            // 接任务、做任务、走路（被打时）、插件没跑的时候都允许，因为
+            // 「站在怪面前不打」是之前最大的问题：只认 Questing 阶段的话，
+            // 手动做任务、事件战斗、跑图被追打，全都按不出来。
+            this.combat.Tick(this.config, this.CombatAllowed());
         }
         catch (Exception ex)
         {
@@ -121,6 +125,24 @@ public sealed class Plugin : IDalamudPlugin
             this.log.Error(ex, "[TribalCall] Tick 出错");
             this.runner.Stop();
         }
+    }
+
+    /// <summary>
+    /// 现在这个阶段该不该按技能。
+    /// 传送/换装/准备三秒内不按；走路时只有已经进战斗才还手（免得为了路边怪停下来）；
+    /// 其余时候（接任务、做任务、插件空闲）都可以，因为手动做任务时最需要它。
+    /// </summary>
+    private bool CombatAllowed()
+    {
+        var stage = this.runner.CurrentStage;
+
+        if (stage is Stage.Teleporting or Stage.SwitchingJob or Stage.Preparing)
+            return false;
+
+        if (stage == Stage.Walking && !this.condition[ConditionFlag.InCombat])
+            return false;
+
+        return true;
     }
 
     private void OnCommand(string command, string arguments)
@@ -166,7 +188,15 @@ public sealed class Plugin : IDalamudPlugin
             case "fight":
                 this.config.AutoAttack = !this.config.AutoAttack;
                 this.Save();
-                this.chat.Print($"[蛮族召集] 任务中自动按热键栏 1/2/3：{(this.config.AutoAttack ? "开" : "关")}");
+                this.chat.Print($"[蛮族召集] 自动按热键栏 1/2/3：{(this.config.AutoAttack ? "开" : "关")}");
+                break;
+            case "attack why":
+            case "combat":
+                this.chat.Print($"[蛮族召集] 自动输出：{(this.config.AutoAttack ? "开" : "关")}");
+                foreach (var line in this.combat.Diagnose(this.CombatAllowed()))
+                    this.chat.Print($"[蛮族召集] {line}");
+
+                this.chat.Print($"[蛮族召集] 阶段：{this.runner.CurrentStage} · {this.runner.Status}");
                 break;
             case "allow":
             case "quota":
@@ -186,7 +216,7 @@ public sealed class Plugin : IDalamudPlugin
 
                 break;
             default:
-                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack");
+                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack | combat");
                 break;
         }
     }

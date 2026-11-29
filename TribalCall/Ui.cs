@@ -280,7 +280,7 @@ public sealed class Ui
 
         ImGui.Spacing();
         var autoAttack = this.config.AutoAttack;
-        if (ImGui.Checkbox("任务中自动按热键栏 1 / 2 / 3", ref autoAttack))
+        if (ImGui.Checkbox("自动按热键栏 1 / 2 / 3（接任务 / 做任务 / 手动打怪都生效）", ref autoAttack))
         {
             this.config.AutoAttack = autoAttack;
             this.save();
@@ -290,6 +290,8 @@ public sealed class Ui
         ImGui.TextDisabled(this.combat.LastAction == "还没有"
             ? "还没按过"
             : $"上次：{this.combat.LastAction}");
+
+        ImGui.TextDisabled($"最近一次没按：{this.combat.LastSkip}　（/tc combat 看详细原因）");
 
         ImGui.TextDisabled("读的是热键栏第一页前三个格子；宏和道具会跳过。装 RotationSolver 之类的话请关掉它的自动。");
     }
