@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.1.8.0",
+    "AssemblyVersion": "0.1.9.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.1.8：收工后守门。日志证明 0.1.7 那轮三个任务是一个一个锁着做完的，00:27:33 干净收工并还原了优先级；00:28:20 的「UI 开始」是 Questionable 窗口自己的按钮触发的，不是插件——它一旦被启动就走普通模式，把身上几年前接的任务全做一遍（这次是 4126 皇都受伤的灵魂）。所以现在跑完不直接撒手：接下来 15 分钟内只要 Questionable 在跑，立刻按停并在聊天框说明。拦一次就收手，要自己用它输入 /tc guard off。UI 上加了开关和分钟数。",
+    "Changelog": "0.1.9：给「不打」装上取证。日志里从 0.1.7 起没有一条按出/没按出去，说明根本没走到「找到目标」那一步，所以先不猜，改成每个决策点都落日志（3 秒一条）：开关、阶段、条件标记、60 米内对象数与最近战斗 NPC（含可选中、HP）、热键栏 1-3 栏原始内容、每个技能的调整后 id 和状态码。同时把扫栏改成 1 号栏按不出来也继续看 2-10 号栏（以前 1 号栏摆了三个不可用技能就把后面全挡住）。打怪时它写什么，日志里就有答案。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1795971000,
+    "LastUpdate": 1796054400,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.8.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.8.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.9.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.9.zip"
   }
 ]

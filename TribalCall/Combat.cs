@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Text;
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -17,13 +18,8 @@ namespace TribalCall;
 /// 不做循环判断——连击由游戏自己管：1 打完 2 才可用，2 打完 3 才可用，
 /// 所以「从 1 试到 3，第一个可用的按下去」本身就是正确的连击。
 ///
-/// 三个坑，都是实机上踩出来的：
-/// 1. 必须先切目标再问技能状态。反过来的话身上没选目标时全部返回「没有目标」，
-///    永远走不到切目标那一步。
-/// 2. 技能 id 要走 <c>GetAdjustedActionId</c>。热键栏存的是基础技能 id，
-///    等级上去以后游戏会把它换成强化版，拿基础 id 去问状态会一直返回不可用。
-/// 3. 不能只读第 1 条热键栏。有人把技能摆在 2/3/4 号栏，第 1 条栏是空的。
-///    现在 1 到 10 号栏都看，取第一条有可用技能的栏。
+/// 0.1.9 起每个决策点都落日志（3 秒一条），因为「不打」这件事
+/// 有太多条路能走到，光看代码永远在猜。日志里会直接写清楚卡在哪一步。
 /// </summary>
 public sealed unsafe class Combat
 {
@@ -39,8 +35,8 @@ public sealed unsafe class Combat
     /// <summary>两次尝试之间隔多久。GCD 由 GetActionStatus 把着，这里只是别每帧都去问。</summary>
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
 
-    /// <summary>「有目标但按不出去」这种话最多多久念一次，别把日志刷爆。</summary>
-    private static readonly TimeSpan LogThrottle = TimeSpan.FromSeconds(5);
+    /// <summary>同一条「为什么没打」最多多久念一次，别把日志刷爆。</summary>
+    private static readonly TimeSpan LogThrottle = TimeSpan.FromSeconds(3);
 
     private readonly IObjectTable objects;
     private readonly ICondition condition;
@@ -49,6 +45,7 @@ public sealed unsafe class Combat
     private DateTime nextTryAt = DateTime.MinValue;
     private DateTime lastActionAt = DateTime.MinValue;
     private DateTime lastComplainAt = DateTime.MinValue;
+    private string lastTrace = string.Empty;
 
     public Combat(IObjectTable objects, ICondition condition, IPluginLog log)
     {
@@ -71,12 +68,14 @@ public sealed unsafe class Combat
         if (!config.AutoAttack)
         {
             this.LastSkip = "自动输出开关是关的";
+            this.Trace("跳过：自动输出开关关着（/tc attack 打开）");
             return;
         }
 
         if (!allow)
         {
             this.LastSkip = "当前阶段不打（传送/换装/准备中）";
+            this.Trace("跳过：阶段不允许（传送/换装/准备/走路未进战）");
             return;
         }
 
@@ -89,6 +88,7 @@ public sealed unsafe class Combat
         if (!this.CanAct(out var blocked))
         {
             this.LastSkip = blocked;
+            this.Trace($"跳过：{blocked}");
             return;
         }
 
@@ -96,6 +96,7 @@ public sealed unsafe class Combat
         if (target == null)
         {
             this.LastSkip = $"附近 {MaxTargetDistance:F0} 米内没有可打的敌人";
+            this.Trace($"没目标：{this.DescribeNearby()}");
             return;
         }
 
@@ -103,14 +104,16 @@ public sealed unsafe class Combat
         var actions = ActionManager.Instance();
         if (module == null || actions == null)
         {
-            this.LastSkip = "读不到热键栏 / 技能管理器";
+            this.LastSkip = $"读不到热键栏（module={module != null}）或技能管理器（actions={actions != null}）";
+            this.Trace($"跳过：{this.LastSkip}");
             return;
         }
 
         var hotbars = module->StandardHotbars;
         if (hotbars.Length == 0)
         {
-            this.LastSkip = "读不到热键栏";
+            this.LastSkip = "读不到热键栏（StandardHotbars 长度为 0）";
+            this.Trace($"跳过：{this.LastSkip}");
             return;
         }
 
@@ -121,39 +124,35 @@ public sealed unsafe class Combat
 
         var diag = new StringBuilder();
         var anyActionSlot = false;
+        var pressed = false;
 
-        // 第一轮只看 1 号栏——正常情况下技能就在这儿，别去翻别的栏乱按。
-        var pressed = this.TryBar(actions, hotbars, 0, target, now, diag, out var firstBarHasAction);
-        anyActionSlot = firstBarHasAction;
-
-        // 1 号栏前三个格子全是空的/宏/道具：说明这人的技能摆在别的栏上，
-        // 那就一条条找过去，用第一条真有技能的栏。
-        if (!pressed && !firstBarHasAction)
+        // 按顺序看所有栏：1 号栏优先，按不出来再看 2-10 号。
+        // 以前只在「1 号栏完全没技能」时才翻别的栏，结果 1 号栏摆了三个不能用的技能
+        // 就把后面的全挡住了——用户技能可能摆在 2、3 号栏。
+        for (var b = 0; b < BarCount && b < hotbars.Length; b++)
         {
-            for (var b = 1; b < BarCount && b < hotbars.Length && !pressed; b++)
+            var barDiag = new StringBuilder();
+            if (this.TryBar(actions, hotbars, b, target, now, barDiag, out var hasAction))
             {
-                var barDiag = new StringBuilder();
-                pressed = this.TryBar(actions, hotbars, b, target, now, barDiag, out var hasAction);
-                anyActionSlot |= hasAction;
+                pressed = true;
+                break;
+            }
 
-                if (hasAction)
-                    diag.Append($"栏{b + 1} {barDiag}");
+            if (hasAction)
+            {
+                anyActionSlot = true;
+                diag.Append($"栏{b + 1}[{barDiag.ToString().Trim()}] ");
             }
         }
 
         if (pressed)
             return;
 
-        // 到这里说明一格都没按出去。记清楚原因，别让用户对着「不打」猜。
         this.LastSkip = !anyActionSlot
             ? $"目标 {target.Name}，但热键栏前 3 格没有技能（全是空/宏/道具）"
             : $"目标 {target.Name}，按不了：{diag}";
 
-        if ((now - this.lastComplainAt) > LogThrottle)
-        {
-            this.lastComplainAt = now;
-            this.log.Warning($"[TribalCall] 没按出去：{this.LastSkip}");
-        }
+        this.Trace($"没按出去：{this.LastSkip}（{this.DescribeHotbars(hotbars, actions)}）");
     }
 
     /// <summary>试一条热键栏的前三个格子。按出去了返回 true。</summary>
@@ -280,7 +279,12 @@ public sealed unsafe class Combat
 
         foreach (var obj in this.objects)
         {
-            if (obj is not IBattleNpc npc)
+            // 不能只靠 `obj is IBattleNpc`：Dalamud 某些版本里对象表返回的是
+            // 包装过的 IGameObject，接口转换会失败，但 ObjectKind 是可靠的。
+            var npc = obj as IBattleNpc
+                      ?? (obj.ObjectKind == ObjectKind.BattleNpc && obj is IGameObject go ? go as IBattleNpc : null);
+
+            if (npc == null)
                 continue;
 
             var distance = Vector3.Distance(npc.Position, player.Position);
@@ -335,6 +339,85 @@ public sealed unsafe class Combat
             system->SoftTarget = targetPtr;
     }
 
+    /// <summary>同一句话 3 秒内不重复写，日志才不会变成刷屏机。</summary>
+    private void Trace(string message)
+    {
+        if (string.Equals(message, this.lastTrace, StringComparison.Ordinal)
+            && (DateTime.UtcNow - this.lastComplainAt) < LogThrottle)
+        {
+            return;
+        }
+
+        this.lastTrace = message;
+        this.lastComplainAt = DateTime.UtcNow;
+        this.log.Information($"[TribalCall] 战斗：{message}");
+    }
+
+    /// <summary>附近到底有什么，接不上目标的时候用。</summary>
+    private string DescribeNearby()
+    {
+        var player = this.objects.LocalPlayer;
+        if (player == null)
+            return "读不到本地玩家";
+
+        var total = 0;
+        var battles = 0;
+        var nearest = float.MaxValue;
+        var nearestName = "无";
+
+        foreach (var obj in this.objects)
+        {
+            var d = Vector3.Distance(obj.Position, player.Position);
+            if (d > 60)
+                continue;
+
+            total++;
+
+            if (obj.ObjectKind != ObjectKind.BattleNpc)
+                continue;
+
+            battles++;
+
+            if (d < nearest)
+            {
+                nearest = d;
+                var hp = obj is IBattleNpc battle ? battle.CurrentHp : 0;
+                nearestName = $"{obj.Name}（{d:F1} 米，可选中={obj.IsTargetable}，HP={hp}）";
+            }
+        }
+
+        return $"60 米内对象 {total} 个、战斗 NPC {battles} 个，最近：{nearestName}";
+    }
+
+    /// <summary>热键栏原始内容，按不出去的时候一起写日志。</summary>
+    private string DescribeHotbars(Span<RaptureHotbarModule.Hotbar> hotbars, ActionManager* actions)
+    {
+        var sb = new StringBuilder();
+
+        for (var b = 0; b < 3 && b < hotbars.Length; b++)
+        {
+            var slots = hotbars[b].Slots;
+            sb.Append($"栏{b + 1}:");
+
+            for (var i = 0; i < SlotCount && i < slots.Length; i++)
+            {
+                var slot = slots[i];
+                if (slot.CommandId == 0)
+                {
+                    sb.Append(" 空");
+                    continue;
+                }
+
+                var adj = (byte)slot.CommandType == 1 ? actions->GetAdjustedActionId(slot.CommandId) : 0;
+                sb.Append($" [{slot.CommandId}→{adj} t{(byte)slot.CommandType}]");
+            }
+
+            sb.Append(' ');
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
     /// <summary>
     /// 一行行把「为什么不打」摊开。排查问题时直接 /tc combat 看这个。
     /// </summary>
@@ -362,7 +445,7 @@ public sealed unsafe class Combat
 
         var target = this.PickTarget();
         lines.Add(target == null
-            ? "目标：25 米内没有可选敌人"
+            ? $"目标：{this.DescribeNearby()}"
             : $"目标：{target.Name} 距离 {Vector3.Distance(target.Position, player.Position):F1} 米"
               + $" HP {target.CurrentHp}/{target.MaxHp}");
 
@@ -370,11 +453,12 @@ public sealed unsafe class Combat
         var actions = ActionManager.Instance();
         if (module == null || actions == null)
         {
-            lines.Add("读不到热键栏");
+            lines.Add($"读不到热键栏：module={(module != null)} actions={(actions != null)}");
             return lines;
         }
 
         var hotbars = module->StandardHotbars;
+        lines.Add($"StandardHotbars 长度 {hotbars.Length}");
 
         for (var b = 0; b < BarCount && b < hotbars.Length; b++)
         {
