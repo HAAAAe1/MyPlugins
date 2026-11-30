@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.1.9.0",
+    "AssemblyVersion": "0.2.0.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.1.9：给「不打」装上取证。日志里从 0.1.7 起没有一条按出/没按出去，说明根本没走到「找到目标」那一步，所以先不猜，改成每个决策点都落日志（3 秒一条）：开关、阶段、条件标记、60 米内对象数与最近战斗 NPC（含可选中、HP）、热键栏 1-3 栏原始内容、每个技能的调整后 id 和状态码。同时把扫栏改成 1 号栏按不出来也继续看 2-10 号栏（以前 1 号栏摆了三个不可用技能就把后面全挡住）。打怪时它写什么，日志里就有答案。",
+    "Changelog": "0.2.0：换成游戏自己的按键通道。0.1.9 的取证日志写得很清楚——60 米内 34 个对象、战斗 NPC 0 个，之前所有版本都卡在「找不到目标」这一步，后面的技能判断根本没执行过。三处改动：① 目标不再限定 BattleNpc：手选的目标直接打，没选才找最近的 BattleNpc/EventObj（蛮族事件战斗的怪常挂 EventObj，所以永远抓不到）；② 主通道改成 RaptureHotbarModule.ExecuteSlotById，等于游戏自己按下热键栏那一格，GCD、距离、面向、连击全交给游戏判；判断状态能用时仍走精确路径，不出提示音；③ 骑在坐骑上会自动按「下坐骑」（GeneralAction 9），不再干等着。日志会打出附近对象的类型分布，下次一看就知道那些怪挂的什么类型。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1796054400,
+    "LastUpdate": 1796054700,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.9.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.1.9.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.0.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.0.zip"
   }
 ]
