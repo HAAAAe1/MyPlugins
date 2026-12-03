@@ -38,6 +38,11 @@ public enum TribeKind
 /// <param name="AetheryteName">内置的以太之光名字，同上。</param>
 /// <param name="PlaceName">地图名，只用来显示。</param>
 /// <param name="Kind">这个部族要什么职业。</param>
+/// <param name="AetheryteOverride">
+/// 指定传送点，0 表示按距离自动挑最近的大水晶。
+/// 有些部族「直线最近」不等于「走过去最近」（隔山、隔河、要绕城墙），
+/// 自动挑会挑错，这种就手动钉死一个。
+/// </param>
 public sealed record Tribe(
     string Name,
     uint TerritoryId,
@@ -47,7 +52,8 @@ public sealed record Tribe(
     uint AetheryteId,
     string AetheryteName,
     string PlaceName,
-    TribeKind Kind)
+    TribeKind Kind,
+    uint AetheryteOverride = 0)
 {
     public System.Numerics.Vector3 Position => new(this.X, this.Y, this.Z);
 
@@ -96,7 +102,9 @@ public static class Tribes
         // 5.x 暗影之逆焰
         new("仙子族：梦园仙子", 816, -454f, 71f, 575f, 144, "群花馆", "伊尔美格", TribeKind.Combat),
         new("奇塔利族：卢利采掘队", 817, 787f, -46f, -219f, 142, "蛇行枝", "拉凯提卡大森林", TribeKind.Gathering),
-        new("矮人族：沃茨之锤", 813, -617f, 66f, -425f, 132, "乔布要塞", "雷克兰德", TribeKind.Crafting),
+        // 矮人族的沃茨之锤在城北，乔布要塞在城市最南端，直线距离近得要命，
+        // 实际要穿过整座城。传奥斯塔尔严命城（#136）出门就是山道。
+        new("矮人族：沃茨之锤", 813, -617f, 66f, -425f, 136, "奥斯塔尔严命城", "雷克兰德", TribeKind.Crafting, 136),
 
         // 6.x 晓月之终途
         new("悌阳象族：河马骑手团", 957, -66f, 40f, 321f, 169, "新港", "萨维奈岛", TribeKind.Combat),

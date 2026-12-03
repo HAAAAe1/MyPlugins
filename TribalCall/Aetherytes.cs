@@ -33,6 +33,10 @@ public sealed class Aetherytes
     /// <summary>最近的大水晶；查不到（表读不到 / 这张图没有大水晶）返回 null。</summary>
     public (uint Id, string Name)? For(Tribe tribe)
     {
+        // 手动钉死的传送点优先，连表都不用查。
+        if (tribe.AetheryteOverride != 0)
+            return (tribe.AetheryteOverride, tribe.AetheryteName);
+
         if (this.cache.TryGetValue(tribe.Name, out var cached))
             return cached;
 
