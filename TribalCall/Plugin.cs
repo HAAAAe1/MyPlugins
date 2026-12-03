@@ -113,11 +113,14 @@ public sealed class Plugin : IDalamudPlugin
         {
             this.runner.Tick();
 
-            // 只有传送、换装、准备这几个阶段不碰技能——那几秒插手只会添乱。
-            // 接任务、做任务、走路（被打时）、插件没跑的时候都允许，因为
-            // 「站在怪面前不打」是之前最大的问题：只认 Questing 阶段的话，
-            // 手动做任务、事件战斗、跑图被追打，全都按不出来。
-            this.combat.Tick(this.config, this.CombatAllowed());
+            // 主动索敌只看阶段：到任务点、任务做起来、或者已经打起来了才找怪。
+            // 跑图（Walking）不找，路边有怪也不理，坐骑能一路骑过去；
+            // 以前只看「进战斗」，而任务点的怪大多站桩不咬人，于是到点也不打。
+            var stage = this.runner.CurrentStage;
+            var hunting = this.condition[ConditionFlag.InCombat]
+                          || stage is Stage.AtSpot or Stage.Questing;
+
+            this.combat.Tick(this.config, this.CombatAllowed(), hunting);
         }
         catch (Exception ex)
         {

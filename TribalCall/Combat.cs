@@ -73,7 +73,19 @@ public sealed unsafe class Combat
     /// <summary>最近一次没按出去的原因。</summary>
     public string LastSkip { get; private set; } = "还没跑过";
 
-    public void Tick(Config config, bool allow)
+    /// <summary>
+    /// 每帧调一次。
+    /// </summary>
+    /// <param name="config">用户配置。</param>
+    /// <param name="allow">这个阶段能不能碰技能（传送/换装/准备时不能）。</param>
+    /// <param name="hunting">
+    /// 允不允许主动索敌。由插件阶段决定：到了任务点（AtSpot）、任务做起来（Questing）
+    /// 或者已经进战斗，都算。跑图（Walking）不算——那时候要能骑坐骑。
+    ///
+    /// 以前这里只看 ConditionFlag.InCombat，而任务点的怪大多是站桩的，
+    /// 不主动咬人就永远不算进战斗，于是站在怪面前一动不动。
+    /// </param>
+    public void Tick(Config config, bool allow, bool hunting)
     {
         if (!config.AutoAttack)
         {
@@ -118,15 +130,16 @@ public sealed unsafe class Combat
             return;
         }
 
-        var inCombat = this.condition[ConditionFlag.InCombat];
-        var target = this.PickTarget(inCombat, !config.FightOnlyInCombat);
+        // 到任务点、任务做起来、或者已经打起来了，才主动找怪。
+        // 跑图时 hunting 是 false，附近有怪也不碰，坐骑能一直骑。
+        var target = this.PickTarget(hunting, !config.FightOnlyInCombat);
         if (target == null)
         {
-            this.LastSkip = inCombat
+            this.LastSkip = hunting
                 ? $"附近 {MaxTargetDistance:F0} 米内没有可打的敌人"
-                : "没打起来，不动手";
+                : "还没到任务点，不动手";
 
-            if (inCombat)
+            if (hunting)
                 this.Trace($"没目标：{this.DescribeNearby()}");
 
             return;
@@ -339,26 +352,27 @@ public sealed unsafe class Combat
     }
 
     /// <summary>
-    /// 挑一个能打的目标。默认很保守：只认活着的战斗 NPC，且只在打起来以后自动找。
+    /// 挑一个能打的目标。
     ///
-    /// 事件物件（EventObj）只在战斗开始后才当敌人——以前把它一并列为候选，
-    /// 跑图路上满地的任务标记全被当成怪，技能从头按到尾，坐骑根本骑不上去。
+    /// 主动索敌只在 hunting 为真时做——到任务点、任务做起来、或者已经打起来了。
+    /// 跑图（Walking）时 hunting 是 false，路边有怪也不理，坐骑能一路骑过去。
+    /// 玩家亲手点中的怪任何时候都算，那是明确想打了。
     /// </summary>
-    /// <param name="inCombat">玩家是否已经进战斗。</param>
-    /// <param name="autoWhenIdle">没进战斗时也自动找最近的目标（关掉「只在战斗中出手」时用）。</param>
-    private IGameObject? PickTarget(bool inCombat, bool autoWhenIdle)
+    /// <param name="hunting">允不允许主动去找怪。</param>
+    /// <param name="autoWhenIdle">关掉「只在打起来以后自动找怪」时，任何时候都自动找。</param>
+    private IGameObject? PickTarget(bool hunting, bool autoWhenIdle)
     {
         var player = this.objects.LocalPlayer;
         if (player == null)
             return null;
 
         // 玩家亲手点的怪优先：点谁打谁，说明是想打了。
-        var manual = this.ManualTarget(player, inCombat);
+        var manual = this.ManualTarget(player);
         if (manual != null)
             return manual;
 
-        // 没打起来、又没亲手点：不碰。走到哪儿打到哪儿是上一版最大的毛病。
-        if (!inCombat && !autoWhenIdle)
+        // 没到任务点、又没亲手点：不碰。走到哪儿打到哪儿是上一版最大的毛病。
+        if (!hunting && !autoWhenIdle)
             return null;
 
         IGameObject? best = null;
@@ -369,7 +383,7 @@ public sealed unsafe class Combat
             if (obj.GameObjectId == player.GameObjectId || !obj.IsTargetable)
                 continue;
 
-            if (!this.IsEnemy(obj, inCombat))
+            if (!this.IsEnemy(obj))
                 continue;
 
             var distance = Vector3.Distance(obj.Position, player.Position);
@@ -384,7 +398,7 @@ public sealed unsafe class Combat
     }
 
     /// <summary>玩家自己选中、并且确实该打的目标。选中任务 NPC 不算。</summary>
-    private IGameObject? ManualTarget(IGameObject player, bool inCombat)
+    private IGameObject? ManualTarget(IGameObject player)
     {
         if (player.TargetObjectId == 0)
             return null;
@@ -396,20 +410,22 @@ public sealed unsafe class Combat
         if (Vector3.Distance(obj.Position, player.Position) >= MaxTargetDistance)
             return null;
 
-        return this.IsEnemy(obj, inCombat) ? obj : null;
+        return this.IsEnemy(obj) ? obj : null;
     }
 
     /// <summary>
     /// 是不是敌人：战斗 NPC 且还有血。
-    /// 事件物件只在战斗开始后才算——事件战斗的怪挂的是 EventObj，
-    /// 但地图上同类型的任务标记也挂 EventObj，所以不能无条件算敌人。
+    ///
+    /// 事件物件只在真的打起来以后才算（事件战斗的怪挂 EventObj），
+    /// 平时地图上的任务标记、交互点也挂 EventObj，不能无条件当敌人——
+    /// 否则站在任务点上对着任务物件按技能。
     /// </summary>
-    private bool IsEnemy(IGameObject obj, bool inCombat)
+    private bool IsEnemy(IGameObject obj)
     {
         if (obj is IBattleNpc npc)
             return npc.CurrentHp > 0;
 
-        return inCombat && obj.ObjectKind == ObjectKind.EventObj;
+        return this.condition[ConditionFlag.InCombat] && obj.ObjectKind == ObjectKind.EventObj;
     }
 
     /// <summary>把目标切过去。转身交给游戏自己的「自动面向目标」。</summary>
@@ -500,7 +516,7 @@ public sealed unsafe class Combat
 
         lines.Add($"附近：{this.DescribeNearby()}");
 
-        var target = this.PickTarget(this.condition[ConditionFlag.InCombat], true);
+        var target = this.PickTarget(true, true);
         var hpText = target is IBattleNpc bn ? $" HP {bn.CurrentHp}/{bn.MaxHp}" : string.Empty;
         lines.Add(target == null
             ? "目标：没有"

@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.2.1.0",
+    "AssemblyVersion": "0.2.2.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.2.1：不再一路乱按。三处收紧：① 坐在坐骑上一律不碰技能，也不再主动下马（0.2.0 会自动按「下坐骑」，刚上马就被拽下来）；② 没进战斗时只打你自己点中的怪，不再自动索敌——以前把 EventObj 也当怪，跑图路上满地的任务标记被当成敌人，技能从头按到尾；③ 选中任务 NPC 不再算敌人，只有活着的战斗 NPC 和战斗中出现的事件物件才算。另外硬按前先查冷却，GCD 没好的格子直接跳过，不再「叮叮叮」。",
+    "Changelog": "0.2.2：到任务点自动索敌。以前只看「有没有进战斗」，而任务点的怪大多站桩不主动咬人，所以人站在怪面前也一直不动。现在索敌条件改成按阶段：到任务点（AtSpot）、任务做起来（Questing）或已经进战斗，就主动找最近的活着的战斗 NPC 打；跑图（Walking）不索敌，路边有怪也不理，坐骑能一路骑过去。事件物件仍然只在真的打起来以后才算敌人，避免站在任务点上对着任务标记放技能。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1796054400,
+    "LastUpdate": 1796055000,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.1.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.1.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.2.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.2.zip"
   }
 ]
