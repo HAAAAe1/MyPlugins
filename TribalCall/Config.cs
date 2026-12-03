@@ -75,6 +75,14 @@ public sealed class Config : IPluginConfiguration
     public bool AutoAttack { get; set; } = true;
 
     /// <summary>
+    /// 只在真的打起来以后才自动找怪。
+    ///
+    /// 关掉的话，跑图路上只要 25 米内有个战斗 NPC 就会停下开打——骑坐骑、赶路、
+    /// 路过别人的 FATE 都会被拽下来。所以默认开：没进战斗时，只打玩家自己选中的怪。
+    /// </summary>
+    public bool FightOnlyInCombat { get; set; } = true;
+
+    /// <summary>
     /// 跑完之后继续盯一会儿 Questionable。
     ///
     /// 它不是我们的插件：只要有人点了它窗口里的「开始」，它就会按普通模式

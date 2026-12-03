@@ -315,7 +315,14 @@ public sealed class Ui
 
         ImGui.TextDisabled($"最近一次没按：{this.combat.LastSkip}　（/tc combat 看详细原因）");
 
-        ImGui.TextDisabled("读的是热键栏第一页前三个格子；宏和道具会跳过。装 RotationSolver 之类的话请关掉它的自动。");
+        var onlyCombat = this.config.FightOnlyInCombat;
+        if (ImGui.Checkbox("只在打起来以后自动找怪（跑图 / 坐骑 / 路过不碰技能）", ref onlyCombat))
+        {
+            this.config.FightOnlyInCombat = onlyCombat;
+            this.save();
+        }
+
+        ImGui.TextDisabled("读的是热键栏第一页前三个格子；宏和道具会跳过。坐骑上不动手，也不会把你拽下马。装 RotationSolver 之类的话请关掉它的自动。");
     }
 
     /// <summary>

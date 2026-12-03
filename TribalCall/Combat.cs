@@ -45,9 +45,6 @@ public sealed unsafe class Combat
     /// <summary>硬按（不判状态、直接执行格子）的间隔，避免提示音刷屏。</summary>
     private static readonly TimeSpan HardPressInterval = TimeSpan.FromMilliseconds(800);
 
-    /// <summary>下坐骑的间隔。</summary>
-    private static readonly TimeSpan DismountInterval = TimeSpan.FromSeconds(2);
-
     /// <summary>同一句话最多多久念一次。</summary>
     private static readonly TimeSpan LogThrottle = TimeSpan.FromSeconds(3);
 
@@ -59,7 +56,6 @@ public sealed unsafe class Combat
     private DateTime lastActionAt = DateTime.MinValue;
     private DateTime lastComplainAt = DateTime.MinValue;
     private DateTime lastHardPressAt = DateTime.MinValue;
-    private DateTime lastDismountAt = DateTime.MinValue;
     private string lastTrace = string.Empty;
 
     public Combat(IObjectTable objects, ICondition condition, IPluginLog log)
@@ -106,13 +102,12 @@ public sealed unsafe class Combat
             return;
         }
 
-        // 骑在坐骑上什么都按不了：先自己下来。蛮族任务跑图全靠坐骑，
-        // 到点被怪围攻时人还挂在坐骑上，是上一批日志里最常见的一条。
+        // 骑在坐骑上一律不碰：不按技能，也不主动下马。
+        // 跑图全靠坐骑，之前这里自动下马，人刚上马就被拽下来，一趟任务下来能下十几次。
+        // 真被怪打了游戏会自己把人弄下来，轮不到我们管。
         if (this.condition[ConditionFlag.Mounted])
         {
-            this.TryDismount();
-            this.LastSkip = "骑在坐骑上，正在下坐骑";
-            this.Trace(this.LastSkip);
+            this.LastSkip = "骑在坐骑上，不打";
             return;
         }
 
@@ -123,11 +118,17 @@ public sealed unsafe class Combat
             return;
         }
 
-        var target = this.PickTarget();
+        var inCombat = this.condition[ConditionFlag.InCombat];
+        var target = this.PickTarget(inCombat, !config.FightOnlyInCombat);
         if (target == null)
         {
-            this.LastSkip = $"附近 {MaxTargetDistance:F0} 米内没有可打的敌人";
-            this.Trace($"没目标：{this.DescribeNearby()}");
+            this.LastSkip = inCombat
+                ? $"附近 {MaxTargetDistance:F0} 米内没有可打的敌人"
+                : "没打起来，不动手";
+
+            if (inCombat)
+                this.Trace($"没目标：{this.DescribeNearby()}");
+
             return;
         }
 
@@ -176,7 +177,8 @@ public sealed unsafe class Combat
 
         // 精确路径一格都按不出去 —— 退到「硬按」：
         // 直接执行热键栏里的那个格子，判定全交给游戏。
-        if (this.HardPress(module, hotbars, now, target, out var hardDiag))
+        var hardDiag = string.Empty;
+        if (actions != null && this.HardPress(actions, module, hotbars, now, target, out hardDiag))
             return;
 
         this.LastSkip = $"目标 {target.Name}，按不了：{diag}{hardDiag}";
@@ -230,10 +232,11 @@ public sealed unsafe class Combat
     }
 
     /// <summary>
-    /// 硬按：找到第一条真有技能的热键栏，直接执行第 1 格。
+    /// 硬按：找到 1 号栏里第一个不在冷却的技能，直接执行那一格。
     /// 这就是「假装按了一下」。判状态全失败时的兜底，0.8 秒最多一次。
     /// </summary>
     private bool HardPress(
+        ActionManager* actions,
         RaptureHotbarModule* module,
         Span<RaptureHotbarModule.Hotbar> hotbars,
         DateTime now,
@@ -251,6 +254,7 @@ public sealed unsafe class Combat
         // 只按 1 号栏的前三格：ExecuteSlotById 的第一个参数语义在客户端版本之间
         // 有 hotbarId / HotbarType 两种解释，传 0 两种都对，传 1 可能按到交叉栏。
         var slots0 = hotbars[0].Slots;
+        var cooling = new StringBuilder();
 
         for (byte i = 0; i < SlotCount && i < slots0.Length; i++)
         {
@@ -258,13 +262,27 @@ public sealed unsafe class Combat
             if (slot.CommandId == 0 || (byte)slot.CommandType != 1)
                 continue;
 
+            // 冷却中（含 GCD）就别按：按了也是白按，还会「叮」一声。
+            var id = actions->GetAdjustedActionId(slot.CommandId);
+            if (id == 0)
+                id = slot.CommandId;
+
+            if (actions->IsRecastTimerActive(ActionType.Action, id))
+            {
+                cooling.Append($"{i + 1}:{id} 冷却中 ");
+                continue;
+            }
+
             this.lastHardPressAt = now;
             module->ExecuteSlotById(0, i);
             this.Record($"硬按 1 号栏 格{i + 1}（格子 {slot.CommandId}）", target, now);
             return true;
         }
 
-        diag = "（热键栏前 3 格没有技能）";
+        diag = cooling.Length > 0
+            ? $"（{cooling.ToString().Trim()}）"
+            : "（热键栏前 3 格没有技能）";
+
         return false;
     }
 
@@ -277,22 +295,6 @@ public sealed unsafe class Combat
         var player = this.objects.LocalPlayer;
         var distance = player == null || target == null ? -1f : Vector3.Distance(target.Position, player.Position);
         this.log.Information($"[TribalCall] 按出 {how} → {target?.Name ?? "当前目标"}（{(distance < 0 ? "?" : $"{distance:F1}")} 米）");
-    }
-
-    private void TryDismount()
-    {
-        if ((DateTime.UtcNow - this.lastDismountAt) < DismountInterval)
-            return;
-
-        this.lastDismountAt = DateTime.UtcNow;
-
-        var actions = ActionManager.Instance();
-        if (actions != null)
-        {
-            // 9 = 下坐骑（GeneralAction）
-            actions->UseAction(ActionType.GeneralAction, 9);
-            this.log.Information("[TribalCall] 骑在坐骑上，按了下坐骑");
-        }
     }
 
     /// <summary>过场、制作、采集、死亡这些时候一律不按。</summary>
@@ -336,24 +338,28 @@ public sealed unsafe class Combat
         return true;
     }
 
-    private IGameObject? PickTarget()
+    /// <summary>
+    /// 挑一个能打的目标。默认很保守：只认活着的战斗 NPC，且只在打起来以后自动找。
+    ///
+    /// 事件物件（EventObj）只在战斗开始后才当敌人——以前把它一并列为候选，
+    /// 跑图路上满地的任务标记全被当成怪，技能从头按到尾，坐骑根本骑不上去。
+    /// </summary>
+    /// <param name="inCombat">玩家是否已经进战斗。</param>
+    /// <param name="autoWhenIdle">没进战斗时也自动找最近的目标（关掉「只在战斗中出手」时用）。</param>
+    private IGameObject? PickTarget(bool inCombat, bool autoWhenIdle)
     {
         var player = this.objects.LocalPlayer;
         if (player == null)
             return null;
 
-        // 手选的目标优先，不做类型限制——玩家点谁就打谁。
-        // 蛮族任务的怪在对象表里不一定挂 BattleNpc，以前就死在这一步。
-        if (player.TargetObjectId != 0)
-        {
-            var picked = this.objects.SearchById(player.TargetObjectId);
-            if (picked != null
-                && picked.IsTargetable
-                && Vector3.Distance(picked.Position, player.Position) < MaxTargetDistance)
-            {
-                return picked;
-            }
-        }
+        // 玩家亲手点的怪优先：点谁打谁，说明是想打了。
+        var manual = this.ManualTarget(player, inCombat);
+        if (manual != null)
+            return manual;
+
+        // 没打起来、又没亲手点：不碰。走到哪儿打到哪儿是上一版最大的毛病。
+        if (!inCombat && !autoWhenIdle)
+            return null;
 
         IGameObject? best = null;
         var bestDistance = MaxTargetDistance;
@@ -363,12 +369,7 @@ public sealed unsafe class Combat
             if (obj.GameObjectId == player.GameObjectId || !obj.IsTargetable)
                 continue;
 
-            // 战斗 NPC 和事件物件都算：事件战斗里的怪常常是 EventObj。
-            if (obj.ObjectKind is not (ObjectKind.BattleNpc or ObjectKind.EventObj))
-                continue;
-
-            // 只有战斗 NPC 有血条；血空了说明尸体，跳过。
-            if (obj is IBattleNpc npc && npc.CurrentHp == 0)
+            if (!this.IsEnemy(obj, inCombat))
                 continue;
 
             var distance = Vector3.Distance(obj.Position, player.Position);
@@ -380,6 +381,35 @@ public sealed unsafe class Combat
         }
 
         return best;
+    }
+
+    /// <summary>玩家自己选中、并且确实该打的目标。选中任务 NPC 不算。</summary>
+    private IGameObject? ManualTarget(IGameObject player, bool inCombat)
+    {
+        if (player.TargetObjectId == 0)
+            return null;
+
+        var obj = this.objects.SearchById(player.TargetObjectId);
+        if (obj == null || !obj.IsTargetable)
+            return null;
+
+        if (Vector3.Distance(obj.Position, player.Position) >= MaxTargetDistance)
+            return null;
+
+        return this.IsEnemy(obj, inCombat) ? obj : null;
+    }
+
+    /// <summary>
+    /// 是不是敌人：战斗 NPC 且还有血。
+    /// 事件物件只在战斗开始后才算——事件战斗的怪挂的是 EventObj，
+    /// 但地图上同类型的任务标记也挂 EventObj，所以不能无条件算敌人。
+    /// </summary>
+    private bool IsEnemy(IGameObject obj, bool inCombat)
+    {
+        if (obj is IBattleNpc npc)
+            return npc.CurrentHp > 0;
+
+        return inCombat && obj.ObjectKind == ObjectKind.EventObj;
     }
 
     /// <summary>把目标切过去。转身交给游戏自己的「自动面向目标」。</summary>
@@ -470,7 +500,7 @@ public sealed unsafe class Combat
 
         lines.Add($"附近：{this.DescribeNearby()}");
 
-        var target = this.PickTarget();
+        var target = this.PickTarget(this.condition[ConditionFlag.InCombat], true);
         var hpText = target is IBattleNpc bn ? $" HP {bn.CurrentHp}/{bn.MaxHp}" : string.Empty;
         lines.Add(target == null
             ? "目标：没有"
