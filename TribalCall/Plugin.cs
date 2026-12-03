@@ -64,12 +64,12 @@ public sealed class Plugin : IDalamudPlugin
             new PathCache(pluginInterface.GetPluginConfigDirectory(), log));
         this.runner = new Runner(
             this.config, this.travel, this.allowance, this.aetherytes, this.jobs, this.quests,
-            objects, clientState, chat, log);
+            objects, clientState, this.condition, chat, log);
         this.ui = new Ui(this.config, this.runner, this.travel, this.allowance, this.aetherytes, this.quests, this.combat, this.Save);
 
         this.commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat | guard",
+            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat | guard | job",
         });
 
         this.commands.AddHandler(AliasName, new CommandInfo(this.OnCommand)
@@ -182,6 +182,14 @@ public sealed class Plugin : IDalamudPlugin
             case "cache":
                 this.chat.Print($"[蛮族召集] 已存路线 {this.travel.CacheCount} 条 · 本次命中 {this.travel.CacheHits}"
                                 + $" · 实算 A* {this.travel.Pathfinds}");
+                break;
+            case "job":
+            case "gearset":
+                this.chat.Print($"[蛮族召集] 当前索引 #{this.jobs.CurrentGearsetIndex + 1}"
+                                + $" · 当前职业 {this.jobs.PlayerJobId} · 共 {this.jobs.GearsetCount} 套");
+                this.chat.Print($"[蛮族召集] 战斗 {this.jobs.Describe(this.config.CombatGearset)}"
+                                + $" / 采集 {this.jobs.Describe(this.config.GatherGearset)}"
+                                + $" / 生产 {this.jobs.Describe(this.config.CraftGearset)}");
                 break;
             case "cache clear":
                 this.travel.ClearCache();

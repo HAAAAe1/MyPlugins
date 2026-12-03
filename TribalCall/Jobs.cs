@@ -62,6 +62,77 @@ public sealed unsafe class Jobs
         }
     }
 
+    /// <summary>玩家当前职业 id（ClassJob 行号）。读不到返回 0。</summary>
+    public byte PlayerJobId
+    {
+        get
+        {
+            var player = this.objects.LocalPlayer;
+            return player == null ? (byte)0 : (byte)player.ClassJob.RowId;
+        }
+    }
+
+    /// <summary>
+    /// 这一套是不是正穿在身上：索引对，**并且**套装里的职业等于当前职业。
+    ///
+    /// 只看 <c>CurrentGearsetIndex</c> 会误判——那是「上一次用套装切过去的索引」，
+    /// 玩家自己换武器换职业之后它不更新。做完战斗部族手动换成采集职业，索引还停在第 10 套，
+    /// 插件就以为「已经穿着」，到了采集部族一样不切。必须再比一次职业。
+    /// </summary>
+    public bool IsWearing(int gearsetId)
+    {
+        if (gearsetId <= 0)
+            return false;
+
+        try
+        {
+            var module = RaptureGearsetModule.Instance();
+            if (module == null)
+                return false;
+
+            var index = gearsetId - 1;
+            if (module->CurrentGearsetIndex != index)
+                return false;
+
+            var entry = module->GetGearset(index);
+            if (entry == null)
+                return false;
+
+            return entry->ClassJob == this.PlayerJobId;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>这一套是什么职业，给诊断用。</summary>
+    public string Describe(int gearsetId)
+    {
+        if (gearsetId <= 0)
+            return "未配置";
+
+        try
+        {
+            var module = RaptureGearsetModule.Instance();
+            if (module == null)
+                return "读不到套装表";
+
+            var index = gearsetId - 1;
+            var entry = module->GetGearset(index);
+            if (entry == null)
+                return "空位";
+
+            var job = (byte)entry->ClassJob;
+            var worn = index == module->CurrentGearsetIndex ? "（正穿着）" : string.Empty;
+            return $"#{gearsetId} 职业{job}{worn}";
+        }
+        catch
+        {
+            return "读不出";
+        }
+    }
+
     /// <summary>切到第 <paramref name="gearsetId"/> 套（1 起，跟游戏套装列表的序号对上）。</summary>
     public bool Equip(int gearsetId)
     {
@@ -84,11 +155,14 @@ public sealed unsafe class Jobs
                 return false;
             }
 
-            if (module->CurrentGearsetIndex == index)
-                return true; // 已经穿着，别白切一次（会掉 buff、断坐骑）
+            // 索引和职业都对才算穿着。只比索引会被「上次套装的索引」骗过去。
+            if (this.IsWearing(gearsetId))
+                return true;
 
             module->EquipGearset(index);
-            this.log.Information($"[TribalCall] 切套装 #{gearsetId}（索引 {index}）");
+            this.log.Information(
+                $"[TribalCall] 切套装 #{gearsetId}（索引 {index}）：当前索引 {module->CurrentGearsetIndex + 1}、"
+                + $"当前职业 {this.PlayerJobId} → 目标职业 {this.Describe(gearsetId)}");
             return true;
         }
         catch (Exception ex)

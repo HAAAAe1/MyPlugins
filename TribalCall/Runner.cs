@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Plugin.Services;
@@ -69,6 +70,7 @@ public sealed class Runner
     private readonly QuestLauncher quests;
     private readonly IObjectTable objects;
     private readonly IClientState clientState;
+    private readonly ICondition condition;
     private readonly IChatGui chat;
     private readonly IPluginLog log;
 
@@ -92,6 +94,9 @@ public sealed class Runner
 
     /// <summary>正在切的套装号（1 起）。</summary>
     private int switchTarget;
+
+    /// <summary>上一次重发「切套装」的时间。</summary>
+    private DateTime lastSwitchRetryAt = DateTime.MinValue;
 
     /// <summary>当前目标发起过几次异步寻路。到 3 次还走不到就交给即时寻路兜底。</summary>
     private int pathTries;
@@ -144,6 +149,7 @@ public sealed class Runner
         QuestLauncher quests,
         IObjectTable objects,
         IClientState clientState,
+        ICondition condition,
         IChatGui chat,
         IPluginLog log)
     {
@@ -155,6 +161,7 @@ public sealed class Runner
         this.quests = quests;
         this.objects = objects;
         this.clientState = clientState;
+        this.condition = condition;
         this.chat = chat;
         this.log = log;
     }
@@ -253,18 +260,25 @@ public sealed class Runner
 
         this.switchTarget = gearset;
 
-        // 已经穿着这套了，别白切一次（掉 buff、断坐骑、还要等 1-2 秒）
-        if (this.jobs.CurrentGearsetIndex == gearset - 1)
+        // 索引对上不代表穿在身上：玩家手动换过职业，CurrentGearsetIndex 还停在旧值。
+        // 这里连职业一起比，不然「做完战斗部族换采集部族」会被判成「已经穿着」直接跳过。
+        if (this.jobs.IsWearing(gearset))
         {
+            this.log.Information($"[TribalCall] {tribe.ShortName}：已穿套装 #{gearset}（职业 {this.jobs.PlayerJobId}），直接出发");
             this.chat.Print($"[蛮族召集] {tribe.ShortName} 已经是套装 #{gearset}，直接出发。");
             this.BeginPreparing();
             return;
         }
 
+        this.log.Information(
+            $"[TribalCall] {tribe.ShortName}（{tribe.KindText}）需要套装 #{gearset}："
+            + $"当前索引 {this.jobs.CurrentGearsetIndex + 1}、当前职业 {this.jobs.PlayerJobId}，开始切");
+
         this.chat.Print($"[蛮族召集] {tribe.ShortName}（{tribe.KindText}）：切套装 #{gearset}");
         this.stage = Stage.SwitchingJob;
         this.stageSince = DateTime.UtcNow;
         this.lastHintAt = DateTime.MinValue;
+        this.lastSwitchRetryAt = DateTime.MinValue;
         this.Status = $"{tribe.ShortName}：切套装 #{gearset}";
 
         if (!this.jobs.Equip(gearset))
@@ -339,19 +353,34 @@ public sealed class Runner
 
     private void TickSwitchingJob()
     {
-        var target = this.switchTarget - 1;
-        var current = this.jobs.CurrentGearsetIndex;
         var elapsed = (DateTime.UtcNow - this.stageSince).TotalSeconds;
 
-        // 换装有动作时间（1-2 秒），期间 CurrentGearsetIndex 还是旧值
-        if (current != target && elapsed <= 6)
-            return;
-
-        if (current == target)
+        // 索引和职业都对才算切完。只比索引的话，手动换过职业以后会一直误判成「已切好」。
+        if (this.jobs.IsWearing(this.switchTarget))
+        {
             this.chat.Print($"[蛮族召集] 已切到套装 #{this.switchTarget}，准备传送。");
-        else
-            this.chat.Print($"[蛮族召集] 没切到套装 #{this.switchTarget}（现在是 #{current + 1}），按当前职业跑。");
+            this.BeginPreparing();
+            return;
+        }
 
+        // 过图、战斗中、骑在坐骑上换不了装。15 秒内每 3 秒重发一次，
+        // 不给一次失败就放弃的机会——上一次就是被拒一次然后「按当前职业跑」跑到最后。
+        var waitSeconds = this.condition[ConditionFlag.BetweenAreas] ? 45 : 15;
+        if (elapsed < waitSeconds)
+        {
+            if ((DateTime.UtcNow - this.lastSwitchRetryAt).TotalSeconds > 3)
+            {
+                this.lastSwitchRetryAt = DateTime.UtcNow;
+                this.jobs.Equip(this.switchTarget);
+            }
+
+            return;
+        }
+
+        this.log.Warning(
+            $"[TribalCall] 套装 #{this.switchTarget} 切不过去："
+            + $"当前索引 {this.jobs.CurrentGearsetIndex + 1}、当前职业 {this.jobs.PlayerJobId}");
+        this.chat.Print($"[蛮族召集] 没切到套装 #{this.switchTarget}（现在是 #{this.jobs.CurrentGearsetIndex + 1}），按当前职业跑。");
         this.BeginPreparing();
     }
 

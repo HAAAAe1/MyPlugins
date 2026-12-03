@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.2.2.0",
+    "AssemblyVersion": "0.2.3.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.2.2：到任务点自动索敌。以前只看「有没有进战斗」，而任务点的怪大多站桩不主动咬人，所以人站在怪面前也一直不动。现在索敌条件改成按阶段：到任务点（AtSpot）、任务做起来（Questing）或已经进战斗，就主动找最近的活着的战斗 NPC 打；跑图（Walking）不索敌，路边有怪也不理，坐骑能一路骑过去。事件物件仍然只在真的打起来以后才算敌人，避免站在任务点上对着任务标记放技能。",
+    "Changelog": "0.2.3：修「做完战斗部族，下一个部族不切职业」。根因是判断「已经穿着」只看 CurrentGearsetIndex，而它记的是「上一次用套装切过去的索引」，玩家手动换职业后不更新——做完战斗部族换成别的职业，索引还停在第 10 套，插件就以为已经穿着，到了采集/生产部族直接跳过切换。现在索引和套装职业都要对才算穿着；切装失败不再一次就放弃，15 秒内每 3 秒重发（过图时等 45 秒）；每次切与不切都写日志。新增 /tc job：列出当前索引、当前职业和战斗/采集/生产三套各自对应的职业。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1796055000,
+    "LastUpdate": 1796055600,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.2.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.2.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.3.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.3.zip"
   }
 ]
