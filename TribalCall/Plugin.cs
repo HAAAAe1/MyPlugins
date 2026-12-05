@@ -69,7 +69,7 @@ public sealed class Plugin : IDalamudPlugin
 
         this.commands.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat | guard | job",
+            HelpMessage = "蛮族召集：/tribal | start | stop | status | allow | aetheryte | cache | attack | combat | guard | job | tp",
         });
 
         this.commands.AddHandler(AliasName, new CommandInfo(this.OnCommand)
@@ -247,16 +247,21 @@ public sealed class Plugin : IDalamudPlugin
                 break;
             case "aetheryte":
             case "tp":
+                this.chat.Print("[蛮族召集] 每个部族会传送到哪块大水晶：");
                 foreach (var tribe in Tribes.All)
                 {
-                    var nearest = this.aetherytes.For(tribe);
-                    this.chat.Print($"[蛮族召集] {tribe.ShortName} · {tribe.PlaceName} → "
-                                    + (nearest == null ? "没查到（会用内置值）" : $"{nearest.Value.Name}（#{nearest.Value.Id}）"));
+                    var choice = this.aetherytes.Resolve(tribe);
+
+                    this.chat.Print(choice == null
+                        ? $"[蛮族召集] {tribe.ShortName} · {tribe.PlaceName} → 查表失败，用内置 #{tribe.AetheryteId} {tribe.AetheryteName}"
+                        : choice.Value.Pinned
+                            ? $"[蛮族召集] {tribe.ShortName} → #{choice.Value.Id} {choice.Value.Name}（清单钉死）"
+                            : $"[蛮族召集] {tribe.ShortName} → #{choice.Value.Id} {choice.Value.Name}（约 {choice.Value.Distance:F0} 米）");
                 }
 
                 break;
             default:
-                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack | combat | guard [on|off]");
+                this.chat.Print("[蛮族召集] 可用：start | stop | status | allow | aetheryte | job 编号 | cache | cache clear | attack | combat | guard [on|off] | tp");
                 break;
         }
     }
