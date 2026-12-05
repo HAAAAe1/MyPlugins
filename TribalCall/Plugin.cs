@@ -137,15 +137,22 @@ public sealed class Plugin : IDalamudPlugin
     /// </summary>
     private bool CombatAllowed()
     {
+        // 只有插件自己在跑蛮族的时候才允许碰键盘。
+        //
+        // 以前是「除了传送/换装/准备，其余都允许」，于是你打本的时候插件明明闲着（Idle），
+        // 它照样把进战斗当成可以出手，一路 1/2/3、连发个不停。
+        // 现在反过来列白名单：只有到任务点、任务进行中，才按。
         var stage = this.runner.CurrentStage;
 
-        if (stage is Stage.Teleporting or Stage.SwitchingJob or Stage.Preparing)
-            return false;
+        return stage switch
+        {
+            Stage.AtSpot or Stage.Questing => true,
 
-        if (stage == Stage.Walking && !this.condition[ConditionFlag.InCombat])
-            return false;
+            // 跑图路上被咬可以还手，但不能主动找怪
+            Stage.Walking => this.condition[ConditionFlag.InCombat],
 
-        return true;
+            _ => false,
+        };
     }
 
     private void OnCommand(string command, string arguments)

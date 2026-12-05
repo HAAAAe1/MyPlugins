@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.2.4.0",
+    "AssemblyVersion": "0.2.5.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.2.4：矮人族的传送点换成奥斯塔尔严命城（#136）。原来传给乔布要塞（#132）——沃茨之锤在城北、乔布要塞在城市最南端，直线距离近但实际要穿城绕一大圈。现在部族清单支持钉死传送点（AetheryteOverride），钉了的部族不再按距离自动挑最近的大水晶；其余部族仍按距离自动选。",
+    "Changelog": "0.2.5：修「打本的时候乱按技能」。0.2.2 把「能不能按」改成了黑名单（只挡传送/换装/准备），插件闲着（没启动、已跑完、收工后盯 Questionable）时仍然允许出手，你在副本里一进战斗它就开始 1/2/3，日志里能看到 17:29 对龙巢双足飞龙连发 3617、3638。现在改成白名单：只有「到任务点」(AtSpot) 和「任务进行中」(Questing) 才碰键盘，跑图路上只在被咬时还手；没跑蛮族、副本、收工盯着的时候一律不按。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1796056800,
+    "LastUpdate": 1796058800,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.4.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.4.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.5.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.5.zip"
   }
 ]
