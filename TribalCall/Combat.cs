@@ -94,6 +94,18 @@ public sealed unsafe class Combat
             return;
         }
 
+        // 副本里一律不按。这里再挡一次：哪怕哪天有人把 allow 传成 true，
+        // 只要身上有副本绑定，一格都不许按。
+        if (this.condition[ConditionFlag.BoundByDuty]
+            || this.condition[ConditionFlag.BoundByDuty56]
+            || this.condition[ConditionFlag.BoundByDuty95]
+            || this.condition[ConditionFlag.WaitingForDuty])
+        {
+            this.LastSkip = "在副本里，插件不按键";
+            this.Trace("跳过：在副本里（插件一律不按）");
+            return;
+        }
+
         if (!allow)
         {
             this.LastSkip = "当前阶段不打（传送/换装/准备中）";

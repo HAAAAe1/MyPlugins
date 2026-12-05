@@ -33,11 +33,11 @@
   {
     "Name": "TribalCall",
     "InternalName": "TribalCall",
-    "AssemblyVersion": "0.2.6.0",
+    "AssemblyVersion": "0.2.7.0",
     "Author": "HAAAAe1",
     "Punchline": "选几个蛮族，自动飞过去接日常任务",
     "Description": "勾选要做的蛮族部族，插件依次传送到各自的据点、走到接取点并自动接下当天的日常任务。每个部族接完后等 Questionable 把这一批做完、交掉，再切下一个职业去下一站；任务过程中会按热键栏 1/2/3 补输出，不需要另开自动循环。需要 Lifestream（跨图传送）与 vnavmesh（同图寻路）。走过的路会记在 pathcache.json 里，第二次去同一个据点直接复用折线，不再重算 A*。",
-    "Changelog": "0.2.6：修传送点查表。「按距离挑最近大水晶」从来没成功过——row.Level[i].Value 会抛 InvalidOperationException（RowRef 的 Excel 模块没挂上），整段查表被 catch 吃掉，每次都退回清单里手写的行号。现在改用 TryGetValue 逐层取坐标，取不到就跳过，再把搬出来的地名同样改成 TryGetValue；顺带 /tc tp 列出每个部族最终选中的大水晶、距离、是否被清单钉死，方便核对。矮人族仍钉在奥斯塔尔严命城 #136。",
+    "Changelog": "0.2.7：副本里一律不按，没有任何例外。以前是按「插件阶段」放行（到任务点、任务进行中就可以按），进了副本只要阶段没退出来就照样按键。现在多一道硬闸：身上只要带着副本绑定（BoundByDuty / 56 / 95，含排队进场），不管插件在跑什么、怪咬得多狠，一格都不按，副本、讨伐、大型任务、深层迷宫、特殊场景全部覆盖。这道闸放在所有阶段判断之前，也放在 Combat 内部再挡一次，以后改阶段逻辑都不会把它绕过去。UI 上会显示「在副本里，插件不按键」。",
     "ApplicableVersion": "any",
     "LoadPriority": 0,
     "Tags": [
@@ -55,10 +55,10 @@
     "DalamudApiLevel": 15,
     "AcceptsFeedback": true,
     "IsHide": false,
-    "LastUpdate": 1796060300,
+    "LastUpdate": 1796054700,
     "DownloadCount": 0,
     "RepoUrl": "https://github.com/HAAAAe1/MyPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.6.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.6.zip"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.7.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/HAAAAe1/MyPlugins/main/dist/TribalCall-0.2.7.zip"
   }
 ]

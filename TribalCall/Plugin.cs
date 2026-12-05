@@ -135,8 +135,23 @@ public sealed class Plugin : IDalamudPlugin
     /// 传送/换装/准备三秒内不按；走路时只有已经进战斗才还手（免得为了路边怪停下来）；
     /// 其余时候（接任务、做任务、插件空闲）都可以，因为手动做任务时最需要它。
     /// </summary>
+    /// <summary>是不是在副本里（副本 / 讨伐 / 大型任务 / 深层迷宫 / 特殊场景）。</summary>
+    private bool InDuty()
+    {
+        return this.condition[ConditionFlag.BoundByDuty]
+               || this.condition[ConditionFlag.BoundByDuty56]
+               || this.condition[ConditionFlag.BoundByDuty95]
+               || this.condition[ConditionFlag.WaitingForDuty];
+    }
+
     private bool CombatAllowed()
     {
+        // 副本里一律不按，没有任何例外。
+        // 不管插件在跑什么、怪咬得多狠、是不是事件战斗，只要身上带着副本绑定就交给你自己打。
+        // 放在白名单之前，是因为这条要压过其它一切判断。
+        if (this.InDuty())
+            return false;
+
         // 只有插件自己在跑蛮族的时候才允许碰键盘。
         //
         // 以前是「除了传送/换装/准备，其余都允许」，于是你打本的时候插件明明闲着（Idle），
